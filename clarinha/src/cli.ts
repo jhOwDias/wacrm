@@ -6,6 +6,7 @@
  *   node src/cli.ts ingresso --email pessoa@exemplo.com      -> imprime o link de entrada descartável
  *   node src/cli.ts gerar-segredos                          -> imprime segredos fortes para o .env
  *   node src/cli.ts simular --telefone +5567900000001 "texto"  (somente Dry Run)
+ *   node src/cli.ts testar-envio --numero 5567...           -> 1 mensagem real, só para CLARINHA_NUMERO_TESTE
  */
 import { randomBytes } from 'node:crypto';
 import { criarPool, migrar } from './nucleo/db.ts';
@@ -13,6 +14,8 @@ import { lerAmbiente, lerOperacao } from './nucleo/config.ts';
 import { criarIngresso, criarUsuario, type Papel } from './http/auth.ts';
 import { semearFicticio, cadastrarDestinos } from './integracoes/ficticio.ts';
 import { receberMensagem } from './atendimento/conversa.ts';
+import { ClienteCrm } from './integracoes/crm.ts';
+import { apenasDigitos } from './nucleo/texto.ts';
 
 const [cmd, ...resto] = process.argv.slice(2);
 const arg = (n: string) => { const i = resto.indexOf(`--${n}`); return i >= 0 ? resto[i + 1] : undefined; };
@@ -61,8 +64,22 @@ try {
       console.log(JSON.stringify(r, null, 2));
       break;
     }
+    case 'testar-envio': {
+      // Teste de conectividade do envio pelo CRM, fora da fila e sem mexer no Dry Run nem no modo autônomo.
+      // Só aceita o número de teste do .env (CLARINHA_NUMERO_TESTE), e o --numero tem que ser exatamente ele.
+      const permitido = apenasDigitos(process.env.CLARINHA_NUMERO_TESTE ?? '');
+      const numero = apenasDigitos(arg('numero') ?? '');
+      if (permitido.length < 12) throw new Error('Defina CLARINHA_NUMERO_TESTE no .env (DDI+DDD+número) para usar o teste de envio.');
+      if (numero !== permitido) throw new Error('Envio de teste recusado: o número não é o CLARINHA_NUMERO_TESTE do .env.');
+      if (!amb.crm) throw new Error('CRM não configurado (CRM_API_KEY).');
+      const crm = new ClienteCrm(amb.crm);
+      const canal = await crm.canalDoNumero(amb.numeroClarinha);
+      const r = await crm.enviar({ canal_id: canal.canal_id, numero, texto: 'Teste de envio da Clarinha. Pode ignorar esta mensagem.', autor: 'Clarinha' });
+      console.log(`Enviado pelo setor "${canal.nome}". Conversa: ${r.conversa_id ?? '?'}`);
+      break;
+    }
     default:
-      console.log('Comandos: migrar | destinos | semear-ficticio | criar-admin --email X | ingresso --email X | gerar-segredos | simular --telefone T "texto"');
+      console.log('Comandos: migrar | destinos | semear-ficticio | criar-admin --email X | ingresso --email X | gerar-segredos | simular --telefone T "texto" | testar-envio --numero N');
   }
 } catch (e) {
   console.error('Erro:', e instanceof Error ? e.message : e);

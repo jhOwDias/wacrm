@@ -111,9 +111,12 @@ export class ReceptorCrm {
   }
 }
 
-/** "dd/mm/aaaa hh:mm" no fuso do escritório → instante. */
+/**
+ * "dd/mm/aaaa hh:mm" no fuso do escritório → instante. O CRM real manda com vírgula
+ * ("17/12/2026, 17:07"), ao contrário do exemplo da documentação: aceita as duas formas.
+ */
 export function lerDataCrm(s: string, fuso: string): Date | null {
-  const m = /^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/.exec(s.trim());
+  const m = /^(\d{2})\/(\d{2})\/(\d{4}),?\s+(\d{2}):(\d{2})/.exec(String(s ?? '').trim());
   if (!m) return null;
   return dataHoraNoFuso(`${m[3]}-${m[2]}-${m[1]}`, `${m[4]}:${m[5]}`, fuso);
 }

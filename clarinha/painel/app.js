@@ -30,7 +30,7 @@ async function api(metodo, url, corpo) {
 const dt = (s) => (s ? new Date(s).toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande' }) : '—');
 const chip = (txt, tipo) => h('span', { class: 'chip ' + (tipo || '') }, txt);
 const tabela = (cab, linhas) => h('table', {}, h('thead', {}, h('tr', {}, cab.map((c) => h('th', {}, c)))), h('tbody', {}, linhas));
-const acao = (rotulo, fn, cls) => h('button', { class: cls || 'secundario', onclick: async (e) => { e.target.disabled = true; try { await fn(); await render(); } catch (err) { alerta(err.message); } finally { e.target.disabled = false; } } }, rotulo);
+const acao = (rotulo, fn, cls) => h('button', { class: cls || 'secundario', onclick: async (e) => { e.target.disabled = true; try { const msg = await fn(); await render(); if (typeof msg === 'string' || msg instanceof Node) document.getElementById('conteudo')?.prepend(h('div', { class: 'aviso' }, msg)); } catch (err) { alerta(err.message); } finally { e.target.disabled = false; } } }, rotulo);
 
 function alerta(msg) {
   const c = document.getElementById('conteudo');
@@ -336,10 +336,10 @@ TELAS.conexoes = async (v) => {
       h('div', {}, 'Número exclusivo da Clarinha: ' + c.numero_clarinha + ' (setor da Clarinha no CRM)'),
       h('div', { class: 'aviso' }, 'Em Dry Run, as mensagens recebidas pelo CRM geram só prévias: nada é enviado.'),
       c.crm_recebendo && EU.papel === 'admin' ? h('div', { class: 'linha' },
-        acao('Buscar mensagens agora', async () => { const r = await api('POST', '/api/crm/receber'); res.replaceChildren(h('div', { class: 'aviso' }, `${r.conversas} conversa(s) consultada(s), ${r.mensagens} mensagem(ns) nova(s).`)); })) : null,
+        acao('Buscar mensagens agora', async () => { const r = await api('POST', '/api/crm/receber'); return `CRM: ${r.conversas} conversa(s) consultada(s), ${r.mensagens} mensagem(ns) nova(s).`; })) : null,
       h('div', {}, 'Astrea: ', chip(c.astrea_configurado ? 'credenciais no .env' : 'não configurado')),
       c.astrea_configurado && EU.papel === 'admin' ? h('div', { class: 'linha' },
-        acao('Autorizar no navegador (Device Code)', async () => { const r = await api('POST', '/api/astrea/autorizar'); res.replaceChildren(h('div', { class: 'aviso' }, `Abra ${r.verification_uri_complete} e confirme o código ${r.user_code}.`)); }),
+        acao('Autorizar no navegador (Device Code)', async () => { const r = await api('POST', '/api/astrea/autorizar'); return h('span', {}, 'Abra ', h('a', { href: r.verification_uri_complete, target: '_blank', rel: 'noopener noreferrer' }, r.verification_uri_complete), ` e confirme o código ${r.user_code}. Depois clique em Importação inicial.`); }),
         acao('Importação inicial', () => api('POST', '/api/astrea/sincronizar', { tipo: 'inicial' })),
         acao('Sincronizar novidades', () => api('POST', '/api/astrea/sincronizar', { tipo: 'incremental' }))) : null, res),
     h('h2', {}, 'Sincronizações'),

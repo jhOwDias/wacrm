@@ -49,6 +49,8 @@ services:
       CRM_API_KEY: ${CRM_API_KEY:-}
       CRM_RECEBER: ${CRM_RECEBER:-nao}
       CRM_INTERVALO_SEG: ${CRM_INTERVALO_SEG:-15}
+      # Único número aceito por "node src/cli.ts testar-envio". Vazio = teste de envio desligado.
+      CLARINHA_NUMERO_TESTE: ${CLARINHA_NUMERO_TESTE:-}
       ASTREA_CLIENT_ID: ${ASTREA_CLIENT_ID:-}
       ASTREA_CLIENT_SECRET: ${ASTREA_CLIENT_SECRET:-}
     ports:

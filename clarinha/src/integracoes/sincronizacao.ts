@@ -45,14 +45,18 @@ class FalhaSync extends Error {}
 
 async function chamarComPolitica<T>(fn: () => Promise<T>, ctx: { dormir: (ms: number) => Promise<void>; esperas: number; max: number; aoEsperar: (s: number) => Promise<void> }): Promise<T> {
   let falhasServidor = 0;
+  // 429 seguidos NESTA chamada. Uma importação grande recebe muitos 429 ao longo do caminho; só desiste
+  // se a mesma chamada for recusada muitas vezes seguidas. A espera cresce a cada recusa.
+  let seguidas = 0;
   for (;;) {
     try {
       return await fn();
     } catch (e) {
       if (e instanceof ErroFonte) {
         if (e.status === 429) {
-          if (++ctx.esperas > ctx.max) throw new FalhaSync('limite de requisições excedido repetidamente');
-          const s = e.retryAfter ?? 30;
+          ctx.esperas++;
+          if (++seguidas > ctx.max) throw new FalhaSync('limite de requisições excedido repetidamente');
+          const s = Math.min(120, Math.max(e.retryAfter ?? 30, 2 * (seguidas - 1)));
           await ctx.aoEsperar(s);
           await ctx.dormir(s * 1000);
           continue;

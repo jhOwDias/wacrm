@@ -16,6 +16,7 @@ import { despacharFila } from '../src/atendimento/fila.ts';
 import { assumirProtocolo } from '../src/atendimento/encaminhamento.ts';
 import { TransporteFicticio } from '../src/integracoes/transporte.ts';
 import { FonteFicticia, dadosFicticios } from '../src/integracoes/ficticio.ts';
+import { ErroFonte, type Fonte } from '../src/integracoes/astrea.ts';
 import { sincronizar } from '../src/integracoes/sincronizacao.ts';
 import { ClienteCrm } from '../src/integracoes/crm.ts';
 import { ReceptorCrm } from '../src/integracoes/recepcao.ts';
@@ -612,6 +613,36 @@ describe('Sincronização truncada, limite ou cursor repetido', () => {
     const r = await sincronizar(db, amb, f, { tipo: 'inicial', dormir: async (ms) => { esperas.push(ms); } });
     assert.equal(r.status, 'concluida');
     assert.deepEqual(esperas, [1000]);
+  });
+  it('muitos 429 espalhados pela importação não derrubam a sincronização', async () => {
+    const base = new FonteFicticia(dadosFicticios());
+    // Cada chamada distinta recebe um 429 na primeira tentativa e passa na segunda (há chamadas em paralelo).
+    const recusadas = new Set<string>();
+    const com429 = <A extends unknown[], R>(nome: string, fn: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
+      const k = nome + JSON.stringify(a);
+      if (!recusadas.has(k)) { recusadas.add(k); throw new ErroFonte('RATE_LIMIT_EXCEEDED', 429, 1); }
+      return fn(...a);
+    };
+    const f: Fonte = {
+      paginaProcessos: com429('p', base.paginaProcessos.bind(base)),
+      paginaAndamentos: com429('a', base.paginaAndamentos.bind(base)),
+      paginaCompromissos: com429('c', base.paginaCompromissos.bind(base)),
+    };
+    let esperas = 0;
+    const r = await sincronizar(db, amb, f, { tipo: 'inicial', maxEsperas: 2, dormir: async () => { esperas++; } });
+    assert.equal(r.status, 'concluida');
+    assert.ok(esperas > 2, `houve ${esperas} esperas, mais que o limite por chamada`);
+  });
+  it('a mesma chamada recusada seguidas vezes encerra com falha', async () => {
+    const base = new FonteFicticia(dadosFicticios());
+    const f: Fonte = {
+      paginaProcessos: async () => { throw new ErroFonte('RATE_LIMIT_EXCEEDED', 429, 1); },
+      paginaAndamentos: base.paginaAndamentos.bind(base),
+      paginaCompromissos: base.paginaCompromissos.bind(base),
+    };
+    const r = await sincronizar(db, amb, f, { tipo: 'inicial', maxEsperas: 3, dormir: async () => {} });
+    assert.equal(r.status, 'falha');
+    assert.match(r.erro ?? '', /limite de requisições/);
   });
   it('cursor repetido: para com erro, sem corromper a base', async () => {
     const antes = await contar();

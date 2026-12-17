@@ -88,6 +88,7 @@ describe('Áreas pelo Astrea', () => {
 describe('CRM Perin', () => {
   it('lê a data do CRM no horário de Campo Grande', () => {
     assert.equal(lerDataCrm('17/12/2026 16:25', 'America/Campo_Grande')!.toISOString(), '2026-12-17T20:25:00.000Z');
+    assert.equal(lerDataCrm('17/12/2026, 17:07', 'America/Campo_Grande')!.toISOString(), '2026-12-17T21:07:00.000Z');
     assert.equal(lerDataCrm('ontem', 'America/Campo_Grande'), null);
   });
   it('separa mensagens novas do cliente e numera repetidas do mesmo minuto', () => {

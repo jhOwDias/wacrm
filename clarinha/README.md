@@ -79,6 +79,8 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
    - **Recebimento:** o CRM não envia webhooks a integrações. A Clarinha consulta `conversas.listar` do setor dela a
      cada 15 s (`CRM_INTERVALO_SEG`) e lê as mensagens novas com `conversa.ver`. Não precisa de túnel nem de
      endereço público. Na primeira consulta ela marca o início e não responde ao que chegou antes.
+   - **Teste de envio:** com `CLARINHA_NUMERO_TESTE` no `.env`, `docker compose -p clarinha exec app node src/cli.ts testar-envio --numero <o mesmo número>`
+     manda uma única mensagem real só para esse número, sem mexer no Dry Run.
    - A Clarinha **não altera nada no CRM**: só lê conversas e envia mensagens pela API. Nenhuma configuração do CRM
      precisa mudar.
 7. Testar o fluxo completo **ainda em Dry Run**.
@@ -90,7 +92,7 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
 ```bash
 npm ci
 npm run typecheck
-./scripts/testes.sh      # PostgreSQL descartável em Docker + 75 testes de aceite, sem rede externa
+./scripts/testes.sh      # PostgreSQL descartável em Docker + 77 testes de aceite, sem rede externa
 ```
 
 Requer Node.js 22.18 ou mais novo (o código TypeScript roda direto, sem etapa de build).

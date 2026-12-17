@@ -1,6 +1,6 @@
 # Relatório de aceite — Clarinha (fase offline)
 
-**Data:** 17/12/2026 · **Versão:** 0.2.0 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
+**Data:** 17/12/2026 · **Versão:** 0.2.1 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
 
 ## Como foi executado
 
@@ -20,7 +20,7 @@ npm run typecheck          # tsc --noEmit: sem erros
 
 ## Resultado
 
-**75 testes, 75 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
+**77 testes, 77 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
 
 | Cenário (seção 9) | Grupo de testes | Resultado |
 |---|---|---|
@@ -53,6 +53,15 @@ npm run typecheck          # tsc --noEmit: sem erros
 - Launcher (`Clarinha.exe`, compilado para Windows; a mesma base testada em Linux): `status`, `backup`,
   `verificar-backup` (restauração em base temporária) e `restaurar` (com backup de segurança antes) executados
   com sucesso; um registro criado depois do backup sumiu após a restauração, como esperado.
+
+## Teste real no computador do escritório (17/12/2026, em Dry Run)
+
+- CRM, só leitura: `setores.listar` mostrou o setor "Clarinha" (556796624570) conectado.
+- Envio: 1 mensagem de teste pelo setor Clarinha para o número de teste autorizado (`testar-envio`); recebida.
+- Recebimento: duas mensagens desse número foram lidas do CRM e geraram só prévias (protocolo 1001 em triagem).
+- Astrea: autorizado por Device Code; 5.872 processos importados; andamentos em importação.
+- Corrigido a partir desse teste: data do CRM com vírgula ("17/12/2026, 17:07"), limite 429 contado por chamada
+  e não pela importação inteira, e mensagens do painel (código do Astrea) que sumiam da tela.
 
 ## Limitações — o que NÃO foi testado
 
@@ -163,6 +172,8 @@ npm run typecheck          # tsc --noEmit: sem erros
 ▶ Sincronização truncada, limite ou cursor repetido
   ✔ importação truncada preserva a última base válida e mostra o erro
   ✔ limite de requisições (429): espera Retry-After e conclui
+  ✔ muitos 429 espalhados pela importação não derrubam a sincronização
+  ✔ a mesma chamada recusada seguidas vezes encerra com falha
   ✔ cursor repetido: para com erro, sem corromper a base
   ✔ nova sincronização não duplica andamentos nem eventos e preserva vínculos e bloqueios locais
 ✔ Sincronização truncada, limite ou cursor repetido
@@ -195,12 +206,12 @@ npm run typecheck          # tsc --noEmit: sem erros
   ✔ transporte real nunca é construído sem CLARINHA_PERMITIR_ENVIO_REAL=sim
   ✔ limitador local por telefone
 ✔ CRM Perin
-ℹ tests 75
+ℹ tests 77
 ℹ suites 25
-ℹ pass 75
+ℹ pass 77
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 4727.174518
+ℹ duration_ms 5265.603401
 ```
