@@ -15,7 +15,8 @@ Nada abaixo bloqueia a demonstração offline. Tudo bloqueia a operação autôn
 
 3. **Endereço do CRM:** `https://crm.alanperinadvogados.com.br/functions/v1/cw-api` (documentação "API do CRM Perin").
 4. **Recebimento por consulta, não por webhook.** O CRM não oferece webhook a integrações; a Clarinha consulta o setor
-   dela a cada 15 s. Não precisa de túnel. Confirme o intervalo e desligue a resposta automática do CRM nesse setor.
+   dela a cada 15 s. Não precisa de túnel. Nada é alterado no CRM (decisão do escritório). Se o setor tiver resposta automática no CRM,
+   o cliente pode receber as duas saudações; fica a critério do escritório.
 5. **Envio fora de conversa aberta.** O CRM conecta os números pela uazapi (WhatsApp Web), então não há modelo
    aprovado da Meta, mas há **risco de bloqueio do número** em avisos iniciados pelo escritório para quem nunca
    escreveu. A Clarinha envia um por vez e só o que o escritório aprovar; confirme se aceita esse risco.
