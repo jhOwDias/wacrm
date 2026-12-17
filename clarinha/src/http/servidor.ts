@@ -11,8 +11,7 @@ import { Limitador } from '../nucleo/limitador.ts';
 import { encerrarSessao, lerSessao, pode, trocarIngresso, type Papel, type Sessao } from './auth.ts';
 import { receberMensagem } from '../atendimento/conversa.ts';
 import { assumirProtocolo, repetirFalhasOuNada, resolverProtocolo } from './acoes.ts';
-import { marcarEntregue, motivoSaidaParada } from '../atendimento/fila.ts';
-import { normalizarCrm, normalizarEvolution, verificarAssinatura, verificarAssinaturaCrm, type ChaveSessao } from '../integracoes/webhook.ts';
+import { motivoSaidaParada } from '../atendimento/fila.ts';
 import { processarEvento } from '../atendimento/agenda.ts';
 import { classificarAtos } from '../atendimento/andamentos.ts';
 import { tratarDocumentosDoAndamento } from '../atendimento/documentos.ts';
@@ -24,13 +23,12 @@ const FRASE_AUTORIZACAO = 'AUTORIZADO PELO ESCRITORIO';
 export interface Dependencias {
   db: Db;
   amb: Ambiente;
-  chave: ChaveSessao;
   limitador?: Limitador;
   /** Gatilho de sincronização (Astrea real), injetado pelo main. */
   sincronizar?: (tipo: 'inicial' | 'incremental') => Promise<unknown>;
   autorizarAstrea?: () => Promise<{ verification_uri_complete: string; user_code: string }>;
-  /** Telefone E.164 de um contato do CRM (GET /api/v1/contacts/{id}). */
-  buscarTelefoneCrm?: (contatoId: string) => Promise<string | null>;
+  /** Rodada manual de recebimento pelo CRM (botão no painel). */
+  receberCrm?: () => Promise<{ conversas: number; mensagens: number }>;
 }
 
 class ErroHttp extends Error {
@@ -72,53 +70,6 @@ r('POST', '/api/entrar', async ({ d, corpo, res }) => {
   res.setHeader('set-cookie', `clarinha_sessao=${t.cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800`);
   return { ok: true };
 });
-r('POST', '/webhook/whatsapp', async (ctx) => {
-  const { d, req, bruto } = ctx;
-  const v = verificarAssinatura(bruto, req.headers['x-clarinha-ts'] as string, req.headers['x-clarinha-assinatura'] as string, d.chave.chaves());
-  if (!v.ok) {
-    await alertar(d.db, 'webhook_invalido', 'aviso', `Webhook recusado: ${v.motivo}.`, null);
-    throw new ErroHttp(401, 'recusado');
-  }
-  let j: unknown;
-  try { j = JSON.parse(bruto.toString('utf8')); } catch { throw new ErroHttp(400, 'corpo inválido'); }
-  const ev = normalizarEvolution(j);
-  if (ev.tipo === 'ignorar') return { ignorado: ev.motivo };
-  if (ev.tipo === 'entregue') { await marcarEntregue(d.db, ev.provedorId); return { ok: true }; }
-  if (d.limitador && !(await d.limitador.permitir(ev.telefone))) {
-    await alertar(d.db, 'excesso_mensagens', 'aviso', 'Excesso de mensagens de um mesmo número; descartadas temporariamente.', mascararTelefone(ev.telefone));
-    return { ignorado: 'limite' };
-  }
-  const out = await receberMensagem(d.db, d.amb, ev);
-  return { ok: true, ignorada: out.ignorada ?? null };
-});
-
-/**
- * Recebimento pelo CRM (wacrm). O CRM só entrega webhooks para https público: na ativação é
- * preciso um túnel/endereço público apontando para esta rota (decisão pendente do escritório).
- */
-r('POST', '/webhook/crm', async ({ d, req, bruto }) => {
-  if (!d.amb.crm) throw new ErroHttp(404, 'não encontrado');
-  const v = verificarAssinaturaCrm(bruto, req.headers['x-wacrm-signature'] as string, d.amb.crm.segredoWebhook);
-  if (!v.ok) {
-    await alertar(d.db, 'webhook_invalido', 'aviso', `Webhook do CRM recusado: ${v.motivo}.`, null);
-    throw new ErroHttp(401, 'recusado');
-  }
-  let j: unknown;
-  try { j = JSON.parse(bruto.toString('utf8')); } catch { throw new ErroHttp(400, 'corpo inválido'); }
-  const ev = normalizarCrm(j);
-  if (ev.tipo === 'ignorar') return { ignorado: ev.motivo };
-  const novo = await d.db.query(`INSERT INTO webhook_recebidos (chave) VALUES ($1) ON CONFLICT DO NOTHING`, [`crm:${ev.idEntrega}`]);
-  if (!novo.rowCount) return { ignorado: 'entrega repetida' };
-  if (ev.tipo === 'entregue') { await marcarEntregue(d.db, ev.provedorId); return { ok: true }; }
-  // O evento traz só o contact_id: o telefone vem do próprio CRM (escopo contacts:read).
-  if (!d.buscarTelefoneCrm) throw new ErroHttp(503, 'consulta de contato indisponível');
-  const telefone = await d.buscarTelefoneCrm(ev.contatoId);
-  if (!telefone) return { ignorado: 'contato sem telefone' };
-  if (d.limitador && !(await d.limitador.permitir(telefone))) return { ignorado: 'limite' };
-  const out = await receberMensagem(d.db, d.amb, { telefone, texto: ev.texto, provedorId: ev.provedorId, temMidia: ev.temMidia, temAudio: ev.temAudio });
-  return { ok: true, ignorada: out.ignorada ?? null };
-});
-
 // ---------- sessão ----------
 r('GET', '/api/eu', async (ctx) => { const s = exigir(ctx); return { ...s.usuario, csrf: s.csrf }; });
 r('POST', '/api/sair', async (ctx) => {
@@ -141,7 +92,7 @@ r('GET', '/api/visao', async (ctx) => {
     operacao: op,
     saida_real_parada: motivoSaidaParada(op, amb),
     conexoes: {
-      transporte: amb.transporte, envio_real_permitido_env: amb.permitirEnvioReal, evolution_configurada: !!amb.evolution, crm_configurado: !!amb.crm,
+      transporte: amb.transporte, envio_real_permitido_env: amb.permitirEnvioReal, crm_configurado: !!amb.crm, crm_recebendo: !!amb.crm?.receber,
       astrea_configurado: !!amb.astrea, numero_clarinha: amb.numeroClarinha, ultimo_batimento: batimento,
     },
     contagens: {
@@ -465,6 +416,12 @@ r('POST', '/api/astrea/sincronizar', async (ctx) => {
   return { iniciado: true };
 });
 
+r('POST', '/api/crm/receber', async (ctx) => {
+  exigir(ctx, 'admin');
+  if (!ctx.d.receberCrm) throw new ErroHttp(409, 'Recebimento pelo CRM desligado neste computador (.env: CRM_API_KEY e CRM_RECEBER=sim).');
+  return ctx.d.receberCrm();
+});
+
 // ---------- simulador (somente Dry Run) ----------
 r('POST', '/api/simulador/mensagem', async (ctx) => {
   const s = exigir(ctx, 'supervisor');
@@ -551,7 +508,7 @@ export function criarServidor(d: Dependencias): http.Server {
       for await (const b of req) { tam += (b as Buffer).length; if (tam > 1_000_000) throw new ErroHttp(413, 'corpo grande demais'); partes.push(b as Buffer); }
       const bruto = Buffer.concat(partes);
       let corpo: any = null;
-      if (bruto.length && !url.pathname.startsWith('/webhook/')) {
+      if (bruto.length) {
         try { corpo = JSON.parse(bruto.toString('utf8')); } catch { throw new ErroHttp(400, 'JSON inválido'); }
       }
       const sessao = url.pathname.startsWith('/api/') ? await lerSessao(d.db, cookies(req).clarinha_sessao) : null;

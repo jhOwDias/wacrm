@@ -7,22 +7,24 @@ Nada abaixo bloqueia a demonstração offline. Tudo bloqueia a operação autôn
 1. **Revogar as chaves expostas.** A chave da API do CRM e a chave secreta do Astrea foram enviadas por chat.
    A especificação manda revogá-las. Crie chaves novas e coloque-as **apenas** no `.env` do computador da Clarinha.
    Elas não estão no código, nos commits nem no PR.
-2. **Chave nova do CRM com escopo mínimo:** `messages:send`, `contacts:read` e `webhooks:manage`.
+2. **Token do CRM só para a Clarinha** (Configurações › API Tokens), para poder revogá-lo sem afetar outras
+   integrações. Atenção: pela documentação do CRM, o token da API pública enxerga as conversas de **todos** os
+   setores. A Clarinha só consulta o setor dela, mas o token em si não tem essa limitação.
 
 ## Canal do WhatsApp (CRM)
 
-3. **Endereço do CRM** (`CRM_URL`): ainda não informado.
-4. **Webhook do CRM precisa de https público.** O CRM recusa entregar a `localhost` ou à rede interna, e a Clarinha
-   só escuta em `127.0.0.1`. Opções: túnel (Cloudflare Tunnel, por exemplo) apontando só para `/webhook/crm`,
-   ou um servidor com endereço público. Sem isso a Clarinha envia, mas não recebe.
-5. **Janela de 24 horas do WhatsApp oficial.** Se o número da Clarinha no CRM usa a API oficial da Meta, avisos
-   iniciados pelo escritório (audiência, perícia, documento) fora da janela de 24 h exigem **modelo aprovado**.
-   Precisamos dos modelos aprovados ou da confirmação de que o CRM permite o envio.
+3. **Endereço do CRM:** `https://crm.alanperinadvogados.com.br/functions/v1/cw-api` (documentação "API do CRM Perin").
+4. **Recebimento por consulta, não por webhook.** O CRM não oferece webhook a integrações; a Clarinha consulta o setor
+   dela a cada 15 s. Não precisa de túnel. Confirme o intervalo e desligue a resposta automática do CRM nesse setor.
+5. **Envio fora de conversa aberta.** O CRM conecta os números pela uazapi (WhatsApp Web), então não há modelo
+   aprovado da Meta, mas há **risco de bloqueio do número** em avisos iniciados pelo escritório para quem nunca
+   escreveu. A Clarinha envia um por vez e só o que o escritório aprovar; confirme se aceita esse risco.
 6. **Quem atende o número da Clarinha no CRM.** Pela especificação, ninguém responde como Clarinha. Sugestão: o
    e-mail de atendimento informado entra no painel como **atendente** (acompanha e assume protocolos) e a caixa da
    Clarinha no CRM fica sem resposta manual.
-7. A integração alternativa por WhatsApp Web (Evolution API, perfil `whatsapp` do Compose) continua no projeto,
-   desligada. É **não oficial** e pode desconectar ou causar banimento. Só seria usada com decisão expressa.
+7. **Evolution API removida** por decisão do escritório: todo envio e recebimento passa pela API do CRM.
+   As mensagens saem com o cabeçalho "*Clarinha*" (campo `autor` do CRM); conversas novas ficam atribuídas a quem
+   criou o token.
 
 ## Rotas e setores
 

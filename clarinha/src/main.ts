@@ -3,7 +3,8 @@ import { aplicarRegrasDeInicio, gravarOperacao, lerAmbiente, lerOperacao } from 
 import { alertar } from './nucleo/registro.ts';
 import { Limitador } from './nucleo/limitador.ts';
 import { criarServidor } from './http/servidor.ts';
-import { ChaveSessao } from './integracoes/webhook.ts';
+import { ClienteCrm } from './integracoes/crm.ts';
+import { ReceptorCrm } from './integracoes/recepcao.ts';
 import { criarTransporte } from './integracoes/transporte.ts';
 import { despacharFila } from './atendimento/fila.ts';
 import { verificarPrazos } from './atendimento/encaminhamento.ts';
@@ -27,11 +28,10 @@ if (bat && Date.now() - new Date(bat.atualizado).getTime() > 30 * 60_000) {
   await alertar(db, 'sistema_offline', 'critico', `A Clarinha ficou fora do ar por cerca de ${horas} h. Avisos do período podem ter atrasado; confira a agenda.`);
 }
 
-const chave = new ChaveSessao(amb.dirChaveAssinador);
-await chave.publicar().catch((e) => console.warn('[assinador] chave não publicada:', sanitizarErro(e)));
-setInterval(() => chave.rotacionar().catch(() => {}), 6 * 3600_000).unref();
-
-const transporte = criarTransporte(amb);
+const crm = amb.crm ? new ClienteCrm(amb.crm) : null;
+const transporte = criarTransporte(amb, crm ?? undefined);
+const limitador = new Limitador(amb.redisUrl);
+const receptor = crm && amb.crm!.receber ? new ReceptorCrm(db, amb, crm, limitador) : null;
 
 let astrea: ClienteAstrea | null = null;
 let sincronizando = false;
@@ -45,18 +45,9 @@ if (amb.astrea) {
 }
 
 const servidor = criarServidor({
-  db, amb, chave, limitador: new Limitador(amb.redisUrl),
+  db, amb, limitador,
   sincronizar: astrea ? executarSync : undefined,
-  buscarTelefoneCrm: amb.crm
-    ? async (id) => {
-        const r = await fetch(`${amb.crm!.url.replace(/\/$/, '')}/api/v1/contacts/${encodeURIComponent(id)}`, {
-          headers: { authorization: `Bearer ${amb.crm!.apiKey}` }, signal: AbortSignal.timeout(10000),
-        });
-        if (!r.ok) return null;
-        const j = (await r.json()) as { data?: { phone?: string } };
-        return j.data?.phone ?? null;
-      }
-    : undefined,
+  receberCrm: receptor ? async () => { const r = await receptor.ciclo(); return { conversas: r.conversas, mensagens: r.mensagens }; } : undefined,
   autorizarAstrea: astrea
     ? async () => {
         const d = await astrea!.iniciarAutorizacao();
@@ -68,7 +59,7 @@ const servidor = criarServidor({
     : undefined,
 });
 servidor.listen(amb.porta, amb.host, () => {
-  console.log(`[clarinha] painel em ${amb.urlPublica} (Dry Run ligado; transporte ${transporte.nome})`);
+  console.log(`[clarinha] painel em ${amb.urlPublica} (Dry Run ligado; envio: ${transporte.nome}; recebimento pelo CRM: ${receptor ? 'ligado' : 'desligado'})`);
 });
 
 // Laços de trabalho.
@@ -85,6 +76,11 @@ setInterval(async () => {
     await transacao(db, async (c) => { await verificarPrazos(c, op); await verificarConfirmacoes(c, amb, op); });
   } catch (e) { console.error('[monitor]', sanitizarErro(e)); }
 }, 60_000).unref();
+
+// Recebimento pelo CRM: consulta periódica do setor da Clarinha (o CRM não envia webhooks a integrações).
+if (receptor) {
+  setInterval(() => { receptor.ciclo().catch((e) => console.error('[crm]', sanitizarErro(e))); }, amb.crm!.intervaloSeg * 1000).unref();
+}
 
 // Retenção: uma vez por dia (e no início).
 const reter = () => lerOperacao(db).then((op) => aplicarRetencao(db, op.retencao_dias_mensagens)).catch((e) => console.error('[retencao]', sanitizarErro(e)));

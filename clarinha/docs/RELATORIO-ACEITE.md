@@ -1,6 +1,6 @@
 # Relatório de aceite — Clarinha (fase offline)
 
-**Data:** 17/12/2026 · **Versão:** 0.1.0 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
+**Data:** 17/12/2026 · **Versão:** 0.2.0 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
 
 ## Como foi executado
 
@@ -20,7 +20,7 @@ npm run typecheck          # tsc --noEmit: sem erros
 
 ## Resultado
 
-**72 testes, 72 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
+**75 testes, 75 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
 
 | Cenário (seção 9) | Grupo de testes | Resultado |
 |---|---|---|
@@ -40,7 +40,7 @@ npm run typecheck          # tsc --noEmit: sem erros
 | Emenda genérica ou documento já recebido | idem (inclui sentença no mesmo registro) | ✔ |
 | Falha em uma das duas mensagens | idem (inclui tentativas esgotadas) | ✔ |
 | Atendente assume protocolo | Atendente assume protocolo | ✔ |
-| Ataque por mensagem, webhook inválido, repetido ou próprio | idem (WhatsApp/assinador e CRM) | ✔ |
+| Ataque por mensagem, webhook inválido, repetido ou próprio | Recebimento pelo CRM: mensagem repetida, própria, de grupo, interna, maliciosa e token revogado. Não há webhook exposto (o CRM é consultado), então não há porta para webhook falso | ✔ |
 | Reinício, Dry Run e parada de emergência | idem | ✔ |
 | Sincronização truncada, limite ou cursor repetido | idem (inclui preservação de vínculos e bloqueios locais) | ✔ |
 
@@ -58,7 +58,8 @@ npm run typecheck          # tsc --noEmit: sem erros
 
 - **Nenhuma integração real foi testada.** Astrea, CRM e WhatsApp foram exercitados só com fontes e transportes
   fictícios. Os clientes reais do Astrea e do CRM foram escritos a partir da documentação (Astrea: OpenAPI pública
-  lida em 17/12/2026; CRM: `docs/public-api.md` deste repositório) e precisam ser confirmados na ativação.
+  lida em 17/12/2026; CRM: "API do CRM Perin", atualizada em 17/12/2026) e testados contra imitações delas.
+  Precisam ser confirmados na ativação.
 - O `Clarinha.exe` foi compilado para Windows, mas executado aqui apenas na versão Linux do mesmo código.
   O modo WSL2 (Docker Engine no Ubuntu, sem Docker Desktop) foi testado com um `wsl.exe` simulado: iniciar,
   status, backup com verificação e desvio da porta 3000 ocupada por outro contêiner funcionaram. Falta rodá-lo
@@ -141,14 +142,18 @@ npm run typecheck          # tsc --noEmit: sem erros
 ▶ Atendente assume protocolo
   ✔ humano usa o telefone do setor; Clarinha não conversa sobre o assunto
 ✔ Atendente assume protocolo
-▶ Ataque por mensagem, webhook inválido, repetido ou próprio
-  ✔ webhook sem assinatura, com assinatura errada ou fora do horário é recusado
-  ✔ webhook válido é aceito uma vez; repetido é ignorado
-  ✔ mensagem própria, de grupo ou de número interno é ignorada
+▶ Ataque por mensagem, mensagem repetida, própria ou interna (recebimento pelo CRM)
+  ✔ primeira consulta marca o início e não responde a mensagens antigas
+  ✔ consulta só o setor da Clarinha, com o token no cabeçalho x-api-key
+  ✔ mensagem do cliente é atendida uma vez; consultas repetidas não duplicam
+  ✔ duas mensagens iguais no mesmo minuto contam como duas
+  ✔ mensagens do escritório, notas internas e grupos são ignoradas
+  ✔ mensagem vinda de número interno é ignorada, sem ciclo
+  ✔ áudio pede a mensagem por escrito
   ✔ mensagem com instrução maliciosa não altera modo nem expõe segredo
-  ✔ webhook do CRM: assinatura obrigatória, entrega repetida ignorada
-  ✔ API do painel exige sessão e o simulador exige Dry Run
-✔ Ataque por mensagem, webhook inválido, repetido ou próprio
+  ✔ token revogado vira alerta crítico sem expor o token
+  ✔ envio real sai pelo setor da Clarinha, assinado "Clarinha"
+✔ Ataque por mensagem, mensagem repetida, própria ou interna (recebimento pelo CRM)
 ▶ Reinício, Dry Run e parada de emergência
   ✔ reinício religa o Dry Run
   ✔ Dry Run: zero chamadas reais de envio, inclusive para setores
@@ -184,18 +189,18 @@ npm run typecheck          # tsc --noEmit: sem erros
   ✔ horário do compromisso no fuso do escritório
   ✔ compromisso do Astrea vira evento; dia inteiro fica sem horário; anotações internas não viram orientação
 ✔ Áreas pelo Astrea
-▶ Webhook
-  ✔ assinatura HMAC com horário
-  ✔ normaliza Evolution e ignora próprias, grupos e status
-  ✔ normaliza o webhook do CRM
+▶ CRM Perin
+  ✔ lê a data do CRM no horário de Campo Grande
+  ✔ separa mensagens novas do cliente e numera repetidas do mesmo minuto
   ✔ transporte real nunca é construído sem CLARINHA_PERMITIR_ENVIO_REAL=sim
   ✔ limitador local por telefone
-✔ Webhook
-ℹ tests 72
+✔ CRM Perin
+ℹ tests 75
 ℹ suites 25
-ℹ pass 72
+ℹ pass 75
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
+ℹ duration_ms 4727.174518
 ```

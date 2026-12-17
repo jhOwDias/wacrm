@@ -72,9 +72,15 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
    compromissos futuros vão para revisão. Conferir campos, rotas e contagens por área. Ver [docs/ASTREA.md](docs/ASTREA.md).
 4. Configurar o mapa **etiqueta do Astrea → setor** e os vínculos locais de telefone e CPF.
 5. Validar os números de destino com o escritório e marcá-los no painel.
-6. **CRM** (canal escolhido): preencher `CRM_URL`, `CRM_API_KEY` e `CRM_WEBHOOK_SECRET`, deixar
-   `CLARINHA_TRANSPORTE=crm`, publicar `/webhook/crm` por um túnel https e cadastrar o webhook no CRM
-   (eventos `message.received` e `message.status_updated`).
+6. **CRM Perin** (canal escolhido, sem Evolution API): criar um token só para a Clarinha em
+   **Configurações › API Tokens** do CRM, colocá-lo em `CRM_API_KEY` no `.env` e ligar `CRM_RECEBER=sim`.
+   - **Envio:** `mensagem.enviar` pelo setor do número da Clarinha (descoberto por `setores.listar`), assinado
+     "Clarinha". O número precisa aparecer como setor **conectado** no CRM.
+   - **Recebimento:** o CRM não envia webhooks a integrações. A Clarinha consulta `conversas.listar` do setor dela a
+     cada 15 s (`CRM_INTERVALO_SEG`) e lê as mensagens novas com `conversa.ver`. Não precisa de túnel nem de
+     endereço público. Na primeira consulta ela marca o início e não responde ao que chegou antes.
+   - Desligue a resposta automática (boas-vindas e fora do horário) do CRM no setor da Clarinha, para o cliente não
+     receber duas saudações.
 7. Testar o fluxo completo **ainda em Dry Run**.
 8. Só com autorização expressa do escritório: `CLARINHA_PERMITIR_ENVIO_REAL=sim`, desligar o Dry Run e ligar o modo
    autônomo. A Clarinha nunca desliga o Dry Run sozinha.
@@ -84,7 +90,7 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
 ```bash
 npm ci
 npm run typecheck
-./scripts/testes.sh      # PostgreSQL descartável em Docker + 72 testes de aceite, sem rede externa
+./scripts/testes.sh      # PostgreSQL descartável em Docker + 75 testes de aceite, sem rede externa
 ```
 
 Requer Node.js 22.18 ou mais novo (o código TypeScript roda direto, sem etapa de build).
@@ -92,7 +98,7 @@ Requer Node.js 22.18 ou mais novo (o código TypeScript roda direto, sem etapa d
 | Pasta | Conteúdo |
 |---|---|
 | `src/atendimento/` | Conversa, identificação, encaminhamento, andamentos, agenda, documentos, fila de saída, modelos de resposta e validador |
-| `src/integracoes/` | Astrea (Device Code), sincronização, transportes (CRM, Evolution, fictício), webhook assinado, dados fictícios |
+| `src/integracoes/` | Astrea (Device Code), sincronização, CRM Perin (envio e recebimento por consulta), transportes, dados fictícios |
 | `src/http/` | Servidor, painel, autenticação |
 | `painel/` | Painel em pt-BR (sem bibliotecas externas) |
 | `migrations/` | Esquema do banco |

@@ -12,7 +12,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env (o launcher gera)}
     volumes:
       - clarinha_pgdata:/var/lib/postgresql/data
-      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
     networks: [interna]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U clarinha -d clarinha"]
@@ -45,55 +44,17 @@ services:
       CLARINHA_TRANSPORTE: ${CLARINHA_TRANSPORTE:-ficticio}
       CLARINHA_NUMERO: ${CLARINHA_NUMERO:-+556796624570}
       CLARINHA_FUSO: ${CLARINHA_FUSO:-America/Campo_Grande}
-      CLARINHA_DIR_CHAVE_ASSINADOR: /run/clarinha-assinador
       CLARINHA_DIR_DADOS: /dados
-      EVOLUTION_URL: http://evolution:8080
-      EVOLUTION_INSTANCIA: ${EVOLUTION_INSTANCIA:-clarinha}
-      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-}
       CRM_URL: ${CRM_URL:-}
       CRM_API_KEY: ${CRM_API_KEY:-}
-      CRM_WEBHOOK_SECRET: ${CRM_WEBHOOK_SECRET:-}
+      CRM_RECEBER: ${CRM_RECEBER:-nao}
+      CRM_INTERVALO_SEG: ${CRM_INTERVALO_SEG:-15}
       ASTREA_CLIENT_ID: ${ASTREA_CLIENT_ID:-}
       ASTREA_CLIENT_SECRET: ${ASTREA_CLIENT_SECRET:-}
     ports:
       - "127.0.0.1:${CLARINHA_PORTA:-3000}:3000"
     volumes:
       - clarinha_dados:/dados
-      - clarinha_assinador:/run/clarinha-assinador
-    networks: [interna, saida]
-
-  # ---- Perfil "whatsapp": só sobe com `--profile whatsapp`, após autorização do escritório ----
-  assinador:
-    profiles: [whatsapp]
-    image: clarinha-app:local
-    restart: unless-stopped
-    command: ["node", "src/assinador.ts"]
-    environment:
-      CLARINHA_DIR_CHAVE_ASSINADOR: /run/clarinha-assinador
-      ASSINADOR_DESTINO: http://app:3000/webhook/whatsapp
-    volumes:
-      - clarinha_assinador:/run/clarinha-assinador:ro
-    networks: [interna]
-
-  evolution:
-    profiles: [whatsapp]
-    image: ${EVOLUTION_IMAGEM:-evoapicloud/evolution-api:latest}
-    restart: unless-stopped
-    depends_on:
-      db: { condition: service_healthy }
-    environment:
-      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-}
-      DATABASE_ENABLED: "true"
-      DATABASE_PROVIDER: postgresql
-      DATABASE_CONNECTION_URI: postgresql://clarinha:${POSTGRES_PASSWORD}@db:5432/evolution
-      CACHE_REDIS_ENABLED: "true"
-      CACHE_REDIS_URI: redis://redis:6379/1
-      WEBHOOK_GLOBAL_ENABLED: "true"
-      WEBHOOK_GLOBAL_URL: http://assinador:8081/evolution
-      WEBHOOK_EVENTS_MESSAGES_UPSERT: "true"
-      WEBHOOK_EVENTS_MESSAGES_UPDATE: "true"
-    volumes:
-      - clarinha_evolution:/evolution/instances
     networks: [interna, saida]
 
 networks:
@@ -104,5 +65,3 @@ networks:
 volumes:
   clarinha_pgdata:
   clarinha_dados:
-  clarinha_assinador:
-  clarinha_evolution:

@@ -6,7 +6,7 @@ import { classificarAtos, BLOQUEANTES } from '../src/atendimento/andamentos.ts';
 import { documentosExigidos } from '../src/atendimento/documentos.ts';
 import { extrairIdentificador, detectarGatilhos, classificarIntencao } from '../src/atendimento/classificador.ts';
 import { minimizarTexto } from '../src/atendimento/conversa.ts';
-import { normalizarEvolution, normalizarCrm, verificarAssinatura, assinar } from '../src/integracoes/webhook.ts';
+import { lerDataCrm, novasDoCliente } from '../src/integracoes/recepcao.ts';
 import { criarTransporte } from '../src/integracoes/transporte.ts';
 import { ambienteTeste } from './apoio.ts';
 import { mesmoTelefone, telefoneExibicao, normalizarNome, numeroCnj } from '../src/nucleo/texto.ts';
@@ -85,29 +85,26 @@ describe('Áreas pelo Astrea', () => {
   });
 });
 
-describe('Webhook', () => {
-  it('assinatura HMAC com horário', () => {
-    const k = Buffer.alloc(32, 7);
-    const corpo = Buffer.from('{"a":1}');
-    const ts = String(Math.floor(Date.now() / 1000));
-    assert.deepEqual(verificarAssinatura(corpo, ts, assinar(k, ts, corpo), [k]), { ok: true });
-    assert.equal(verificarAssinatura(Buffer.from('{"a":2}'), ts, assinar(k, ts, corpo), [k]).ok, false);
+describe('CRM Perin', () => {
+  it('lê a data do CRM no horário de Campo Grande', () => {
+    assert.equal(lerDataCrm('17/12/2026 16:25', 'America/Campo_Grande')!.toISOString(), '2026-12-17T20:25:00.000Z');
+    assert.equal(lerDataCrm('ontem', 'America/Campo_Grande'), null);
   });
-  it('normaliza Evolution e ignora próprias, grupos e status', () => {
-    assert.equal(normalizarEvolution({ event: 'messages.upsert', data: { key: { remoteJid: 'status@broadcast', id: '1' } } }).tipo, 'ignorar');
-    const m = normalizarEvolution({ event: 'messages.upsert', data: { key: { remoteJid: '5567900000001@s.whatsapp.net', id: 'X' }, message: { extendedTextMessage: { text: 'oi' } }, pushName: 'Maria' } });
-    assert.deepEqual(m, { tipo: 'mensagem', telefone: '+5567900000001', texto: 'oi', provedorId: 'X', nomePerfil: 'Maria', temMidia: false, temAudio: false });
-    assert.deepEqual(normalizarEvolution({ event: 'messages.update', data: { keyId: 'X', status: 'DELIVERY_ACK' } }), { tipo: 'entregue', provedorId: 'X' });
-  });
-  it('normaliza o webhook do CRM', () => {
-    assert.equal(normalizarCrm({ id: 'e', event: 'message.received', data: { contact_id: 'c', content_type: 'audio' } }).tipo, 'mensagem');
-    assert.deepEqual(normalizarCrm({ id: 'e', event: 'message.status_updated', data: { whatsapp_message_id: 'w', status: 'delivered' } }), { tipo: 'entregue', idEntrega: 'e', provedorId: 'w' });
-    assert.equal(normalizarCrm({ event: 'conversation.created' }).tipo, 'ignorar');
+  it('separa mensagens novas do cliente e numera repetidas do mesmo minuto', () => {
+    const msgs = [
+      { data: '17/12/2026 16:20', de: 'cliente', texto: 'velha' },
+      { data: '17/12/2026 16:25', de: 'cliente', texto: 'sim' },
+      { data: '17/12/2026 16:25', de: 'escritorio', texto: 'ok' },
+      { data: '17/12/2026 16:25', de: 'cliente', texto: 'sim' },
+    ];
+    const n = novasDoCliente(msgs, new Date('2026-12-17T20:24:30Z'), 'America/Campo_Grande');
+    assert.deepEqual(n.map((x) => x.ordem), [0, 1]);
   });
   it('transporte real nunca é construído sem CLARINHA_PERMITIR_ENVIO_REAL=sim', () => {
-    const base = { CRM_URL: 'https://crm.exemplo.test', CRM_API_KEY: 'x', EVOLUTION_URL: 'http://e', EVOLUTION_INSTANCIA: 'i', EVOLUTION_API_KEY: 'k' };
+    const base = { CRM_API_KEY: 'x' };
     assert.equal(criarTransporte(ambienteTeste({ ...base, CLARINHA_TRANSPORTE: 'crm' })).nome, 'ficticio');
-    assert.equal(criarTransporte(ambienteTeste({ ...base, CLARINHA_TRANSPORTE: 'evolution' })).nome, 'ficticio');
+    assert.equal(ambienteTeste(base).crm!.url, 'https://crm.alanperinadvogados.com.br/functions/v1/cw-api');
+    assert.equal(ambienteTeste(base).crm!.receber, false);
     assert.equal(criarTransporte(ambienteTeste({ ...base, CLARINHA_TRANSPORTE: 'crm', CLARINHA_PERMITIR_ENVIO_REAL: 'sim' })).nome, 'crm');
   });
   it('limitador local por telefone', async () => {

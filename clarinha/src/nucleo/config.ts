@@ -11,15 +11,15 @@ export interface Ambiente {
   pimentaCpf: string;
   /** Trava de hardware: sem 'sim' aqui, nenhum transporte real é sequer construído. */
   permitirEnvioReal: boolean;
-  transporte: 'ficticio' | 'evolution' | 'crm';
-  evolution: { url: string; instancia: string; apiKey: string } | null;
-  /** API pública do CRM (wacrm): envio por POST /api/v1/messages e recebimento por webhook assinado. */
-  crm: { url: string; apiKey: string; segredoWebhook: string | null } | null;
-  dirChaveAssinador: string;
+  transporte: 'ficticio' | 'crm';
+  /** API pública do CRM Perin (functions/v1/cw-api): envio por mensagem.enviar e recebimento por consulta. */
+  crm: { url: string; apiKey: string; receber: boolean; intervaloSeg: number } | null;
   fusoEscritorio: string;
   numeroClarinha: string;
   astrea: { baseUrl: string; clientId: string; clientSecret: string; deviceUrl: string; tokenUrl: string } | null;
 }
+
+export const URL_CRM_PADRAO = 'https://crm.alanperinadvogados.com.br/functions/v1/cw-api';
 
 function obrig(env: NodeJS.ProcessEnv, k: string): string {
   const v = env[k];
@@ -31,7 +31,7 @@ export function lerAmbiente(env: NodeJS.ProcessEnv = process.env): Ambiente {
   const pimenta = obrig(env, 'CLARINHA_PIMENTA_CPF');
   if (pimenta.length < 32) throw new Error('CLARINHA_PIMENTA_CPF precisa ter pelo menos 32 caracteres.');
   const transporte = (env.CLARINHA_TRANSPORTE || 'ficticio') as Ambiente['transporte'];
-  if (!['ficticio', 'evolution', 'crm'].includes(transporte)) throw new Error('CLARINHA_TRANSPORTE inválido.');
+  if (!['ficticio', 'crm'].includes(transporte)) throw new Error('CLARINHA_TRANSPORTE inválido.');
   const porta = Number(env.CLARINHA_PORTA_INTERNA || 3000);
   return {
     databaseUrl: obrig(env, 'DATABASE_URL'),
@@ -42,12 +42,14 @@ export function lerAmbiente(env: NodeJS.ProcessEnv = process.env): Ambiente {
     pimentaCpf: pimenta,
     permitirEnvioReal: env.CLARINHA_PERMITIR_ENVIO_REAL === 'sim',
     transporte,
-    evolution:
-      env.EVOLUTION_URL && env.EVOLUTION_INSTANCIA && env.EVOLUTION_API_KEY
-        ? { url: env.EVOLUTION_URL, instancia: env.EVOLUTION_INSTANCIA, apiKey: env.EVOLUTION_API_KEY }
-        : null,
-    crm: env.CRM_URL && env.CRM_API_KEY ? { url: env.CRM_URL, apiKey: env.CRM_API_KEY, segredoWebhook: env.CRM_WEBHOOK_SECRET || null } : null,
-    dirChaveAssinador: env.CLARINHA_DIR_CHAVE_ASSINADOR || '/run/clarinha-assinador',
+    crm: env.CRM_API_KEY
+      ? {
+          url: env.CRM_URL || URL_CRM_PADRAO,
+          apiKey: env.CRM_API_KEY,
+          receber: env.CRM_RECEBER === 'sim',
+          intervaloSeg: Math.max(10, Number(env.CRM_INTERVALO_SEG || 15)),
+        }
+      : null,
     fusoEscritorio: env.CLARINHA_FUSO || 'America/Campo_Grande',
     numeroClarinha: env.CLARINHA_NUMERO || '+556796624570',
     astrea:

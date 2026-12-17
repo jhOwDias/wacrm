@@ -7,7 +7,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 COPY migrations ./migrations
 COPY painel ./painel
-RUN mkdir -p /dados /run/clarinha-assinador && chown node:node /dados /run/clarinha-assinador
+RUN mkdir -p /dados && chown node:node /dados
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=20s --timeout=5s --retries=5 CMD wget -qO- http://127.0.0.1:3000/saude >/dev/null || exit 1
