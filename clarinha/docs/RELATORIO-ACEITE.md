@@ -60,7 +60,9 @@ npm run typecheck          # tsc --noEmit: sem erros
   fictícios. Os clientes reais do Astrea e do CRM foram escritos a partir da documentação (Astrea: OpenAPI pública
   lida em 17/12/2026; CRM: `docs/public-api.md` deste repositório) e precisam ser confirmados na ativação.
 - O `Clarinha.exe` foi compilado para Windows, mas executado aqui apenas na versão Linux do mesmo código.
-  Falta rodá-lo num Windows com Docker Desktop.
+  O modo WSL2 (Docker Engine no Ubuntu, sem Docker Desktop) foi testado com um `wsl.exe` simulado: iniciar,
+  status, backup com verificação e desvio da porta 3000 ocupada por outro contêiner funcionaram. Falta rodá-lo
+  no Windows do escritório.
 - Os lembretes extras de 7/3/1 dias existem só como opção desligada (sem envio implementado).
 - Transcrição de áudio e IA externa não foram implementadas (começam desligadas pela especificação).
 

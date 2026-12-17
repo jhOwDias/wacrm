@@ -1,6 +1,7 @@
 // Clarinha.exe: launcher Windows (também compila para Linux/macOS).
 // Inicia, abre o painel com ingresso descartável, para, faz backup e restauração testável.
-// Usa apenas Docker Desktop + Docker Compose. Não guarda nem exibe segredos.
+// Usa o Docker Engine com Compose: direto (Linux, ou Docker Desktop no Windows) ou, no Windows sem docker.exe,
+// o Docker Engine instalado numa distribuição do WSL2 (via wsl.exe). Não guarda nem exibe segredos.
 package main
 
 import (
@@ -210,7 +211,7 @@ func portaLivre(p string) bool {
 		return false
 	}
 	l.Close()
-	return true
+	return !portaNoDocker(p)
 }
 
 // 3000 conforme a especificação; se ocupada (ex.: instalação anterior), porta de homologação 3210+.
@@ -230,10 +231,58 @@ func escolherPorta() string {
 
 // ---------------------------------------------------------------- docker
 
+// Como chamar o Docker: "direto" (docker no PATH) ou "wsl" (Docker Engine dentro do WSL2).
+var modoDocker string
+
+func detectarModoDocker() string {
+	if modoDocker != "" {
+		return modoDocker
+	}
+	modoDocker = "direto"
+	if v := os.Getenv("CLARINHA_DOCKER"); v == "wsl" || v == "direto" {
+		modoDocker = v
+	} else if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("docker"); err != nil {
+			modoDocker = "wsl"
+		}
+	}
+	return modoDocker
+}
+
+// Distribuição do WSL (vazio = a padrão). Pode ser fixada no .env com CLARINHA_WSL_DISTRO=Ubuntu-24.04.
+func distroWsl() string {
+	if d := os.Getenv("CLARINHA_WSL_DISTRO"); d != "" {
+		return d
+	}
+	return lerEnv()["CLARINHA_WSL_DISTRO"]
+}
+
 func docker(args ...string) *exec.Cmd {
-	c := exec.Command("docker", args...)
+	var c *exec.Cmd
+	if detectarModoDocker() == "wsl" {
+		// wsl.exe --cd aceita o caminho do Windows e entra em /mnt/c/... dentro da distribuição.
+		w := []string{}
+		if d := distroWsl(); d != "" {
+			w = append(w, "-d", d)
+		}
+		w = append(w, "--cd", base, "-e", "docker")
+		c = exec.Command("wsl.exe", append(w, args...)...)
+	} else {
+		c = exec.Command("docker", args...)
+	}
 	c.Dir = base
 	return c
+}
+
+// Executa um comando de shell dentro do WSL (só no modo wsl).
+func wslSh(script string) (string, error) {
+	w := []string{}
+	if d := distroWsl(); d != "" {
+		w = append(w, "-d", d)
+	}
+	w = append(w, "--cd", base, "-e", "sh", "-c", script)
+	out, err := exec.Command("wsl.exe", w...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
 }
 
 func compose(args ...string) error {
@@ -250,13 +299,44 @@ func composeSaida(args ...string) (string, error) {
 }
 
 func verificarDocker() error {
-	if err := docker("version", "--format", "{{.Server.Version}}").Run(); err != nil {
-		return errors.New("Docker não respondeu. Abra o Docker Desktop, espere ficar verde e tente de novo")
+	if detectarModoDocker() == "wsl" {
+		if _, err := exec.LookPath("wsl.exe"); err != nil {
+			return errors.New("não encontrei o docker.exe nem o WSL. Instale o Docker Engine no WSL2 (ou o Docker Desktop)")
+		}
+		if _, err := wslSh("command -v docker"); err != nil {
+			return errors.New("o WSL abriu, mas não há Docker nele. Instale o docker-ce na distribuição Ubuntu (ou defina CLARINHA_WSL_DISTRO no .env)")
+		}
+		fmt.Println("Usando o Docker Engine dentro do WSL2.")
+	}
+	if out, err := docker("version", "--format", "{{.Server.Version}}").CombinedOutput(); err != nil {
+		if detectarModoDocker() == "wsl" {
+			msg := string(out)
+			if strings.Contains(msg, "permission denied") {
+				return errors.New("o Docker do WSL recusou o acesso. No Ubuntu, rode: sudo usermod -aG docker $USER  e depois, no Windows: wsl --shutdown")
+			}
+			return errors.New("o Docker do WSL não respondeu. No Ubuntu, rode: sudo service docker start  e tente de novo")
+		}
+		return errors.New("Docker não respondeu. Inicie o Docker e tente de novo")
 	}
 	if err := docker("compose", "version").Run(); err != nil {
-		return errors.New("Docker Compose não encontrado (instale/atualize o Docker Desktop)")
+		return errors.New("Docker Compose não encontrado. No Ubuntu, instale o pacote docker-compose-plugin")
 	}
 	return nil
+}
+
+// Porta já publicada por um contêiner de outro projeto (ex.: a instalação anterior), mesmo que o Windows
+// não a enxergue. Contêineres da própria Clarinha não contam.
+func portaNoDocker(p string) bool {
+	out, err := docker("ps", "--filter", "publish="+p, "--format", `proj={{.Label "com.docker.compose.project"}}`).Output()
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "proj=") && l != "proj="+projeto {
+			return true
+		}
+	}
+	return false
 }
 
 func appRodando() bool {
@@ -277,6 +357,13 @@ func aguardarSaude(porta string) error {
 		}
 		fmt.Print(".")
 		time.Sleep(2 * time.Second)
+	}
+	if detectarModoDocker() == "wsl" {
+		if out, err := wslSh("wget -qO- http://127.0.0.1:" + porta + "/saude || curl -fsS http://127.0.0.1:" + porta + "/saude"); err == nil && out != "" {
+			return errors.New("a Clarinha está no ar dentro do WSL, mas o Windows não alcança a porta " + porta +
+				". Confira se localhostForwarding não está desligado no arquivo .wslconfig e rode: wsl --shutdown")
+		}
+		return errors.New("a Clarinha não respondeu em 3 minutos; no Ubuntu, veja: docker compose -p clarinha logs app")
 	}
 	return errors.New("a Clarinha não respondeu em 3 minutos; veja `docker compose -p clarinha logs app`")
 }

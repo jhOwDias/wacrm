@@ -13,13 +13,20 @@ sem credenciais nem sessão de WhatsApp da instalação anterior.
 
 ## Instalação no Windows
 
-1. Instale o **Docker Desktop** e deixe-o aberto (ícone verde).
+1. O Docker do escritório é o **Docker Engine (docker-ce) no Ubuntu 24.04 dentro do WSL2**, sem Docker Desktop.
+   O `Clarinha.exe` percebe isso sozinho (não há `docker.exe` no Windows) e chama o Docker pelo `wsl.exe`.
+   Antes de iniciar, confira no Ubuntu:
+   - `docker compose version` responde (pacote `docker-compose-plugin`);
+   - o serviço está no ar (`sudo service docker start`, se não usar systemd);
+   - seu usuário está no grupo `docker` (`sudo usermod -aG docker $USER` e, no Windows, `wsl --shutdown`).
+   Se houver mais de uma distribuição no WSL e a do Docker não for a padrão, acrescente ao `.env`
+   `CLARINHA_WSL_DISTRO=Ubuntu-24.04` (o nome aparece em `wsl -l -v`). Com Docker Desktop, nada disso é necessário.
 2. Copie a pasta `clarinha` para o computador (ex.: `C:\Clarinha`) com o `Clarinha.exe` dentro dela.
 3. Dê dois cliques em **`Clarinha.exe`** e escolha **1) Iniciar**. Na primeira vez o launcher:
    - cria o `.env` local a partir do `.env.example` e gera senhas fortes (banco e chave do CPF);
    - pergunta o e-mail de quem administra o painel;
-   - usa a porta **3000**. Se ela já estiver ocupada (por exemplo, pela instalação anterior), usa **3210** sem
-     interromper o serviço que está lá;
+   - usa a porta **3000**. Se ela já estiver ocupada no Windows ou publicada por outro contêiner do Docker
+     (por exemplo, a instalação anterior), usa **3210** sem interromper o serviço que está lá;
    - sobe o banco, o Redis e o backend (`docker compose -p clarinha up -d --build`);
    - abre o painel com um **ingresso descartável** (vale 5 minutos e uma única vez).
 
