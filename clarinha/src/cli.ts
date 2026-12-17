@@ -1,0 +1,72 @@
+/**
+ * Linha de comando (usada pelo launcher Windows dentro do contêiner):
+ *   node src/cli.ts migrar
+ *   node src/cli.ts semear-ficticio
+ *   node src/cli.ts criar-admin --email pessoa@exemplo.com [--papel admin|supervisor|atendente]
+ *   node src/cli.ts ingresso --email pessoa@exemplo.com      -> imprime o link de entrada descartável
+ *   node src/cli.ts gerar-segredos                          -> imprime segredos fortes para o .env
+ *   node src/cli.ts simular --telefone +5567900000001 "texto"  (somente Dry Run)
+ */
+import { randomBytes } from 'node:crypto';
+import { criarPool, migrar } from './nucleo/db.ts';
+import { lerAmbiente, lerOperacao } from './nucleo/config.ts';
+import { criarIngresso, criarUsuario, type Papel } from './http/auth.ts';
+import { semearFicticio, cadastrarDestinos } from './integracoes/ficticio.ts';
+import { receberMensagem } from './atendimento/conversa.ts';
+
+const [cmd, ...resto] = process.argv.slice(2);
+const arg = (n: string) => { const i = resto.indexOf(`--${n}`); return i >= 0 ? resto[i + 1] : undefined; };
+
+if (cmd === 'gerar-segredos') {
+  console.log(`POSTGRES_PASSWORD=${randomBytes(24).toString('base64url')}`);
+  console.log(`CLARINHA_PIMENTA_CPF=${randomBytes(48).toString('base64url')}`);
+  process.exit(0);
+}
+
+const amb = lerAmbiente();
+const db = criarPool(amb.databaseUrl);
+try {
+  switch (cmd) {
+    case 'migrar':
+      console.log('Migrações aplicadas:', (await migrar(db)).join(', ') || 'nenhuma');
+      break;
+    case 'destinos':
+      await migrar(db); await cadastrarDestinos(db, amb); console.log('Destinos cadastrados.');
+      break;
+    case 'semear-ficticio':
+      await migrar(db); await semearFicticio(db, amb); console.log('Dados fictícios carregados.');
+      break;
+    case 'criar-admin': {
+      const email = arg('email');
+      if (!email) throw new Error('Informe --email');
+      await migrar(db);
+      await criarUsuario(db, email, (arg('papel') as Papel) ?? 'admin', arg('nome') ?? '');
+      console.log('Usuário pronto.');
+      break;
+    }
+    case 'ingresso': {
+      const email = arg('email');
+      if (!email) throw new Error('Informe --email');
+      const t = await criarIngresso(db, email);
+      // O token vai no fragmento (#): não é enviado ao servidor na navegação e a página o apaga do histórico.
+      console.log(`${amb.urlPublica}/entrar#t=${t}`);
+      break;
+    }
+    case 'simular': {
+      const op = await lerOperacao(db);
+      if (!op.dry_run) throw new Error('Simulação só com Dry Run ligado.');
+      const tel = arg('telefone') ?? '+5567900000001';
+      const texto = resto.filter((x, i) => !x.startsWith('--') && resto[i - 1] !== '--telefone').join(' ');
+      const r = await receberMensagem(db, amb, { telefone: tel, texto, provedorId: `cli-${Date.now()}` });
+      console.log(JSON.stringify(r, null, 2));
+      break;
+    }
+    default:
+      console.log('Comandos: migrar | destinos | semear-ficticio | criar-admin --email X | ingresso --email X | gerar-segredos | simular --telefone T "texto"');
+  }
+} catch (e) {
+  console.error('Erro:', e instanceof Error ? e.message : e);
+  process.exitCode = 1;
+} finally {
+  await db.end();
+}

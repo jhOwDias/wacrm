@@ -1,0 +1,478 @@
+import type pg from 'pg';
+import type { Db } from '../nucleo/db.ts';
+import { transacao } from '../nucleo/db.ts';
+import { lerOperacao, type Ambiente, type Operacao } from '../nucleo/config.ts';
+import { alertar, auditar } from '../nucleo/registro.ts';
+import { apenasDigitos, cpfValido, numeroCnj, telefoneE164 } from '../nucleo/texto.ts';
+import { M } from './modelos.ts';
+import { enfileirar } from './fila.ts';
+import { encaminhar, type PedidoEncaminhamento } from './encaminhamento.ts';
+import { classificarIntencao, detectarGatilhos, equipeInformada, extrairIdentificador, type GatilhoHumano } from './classificador.ts';
+import { buscar, conferirResposta, proximaVerificacao, telefoneConfere } from './identificacao.ts';
+import { decidirAndamento } from './andamentos.ts';
+import { liberarAvisosPendentes, registrarConfirmacaoRecebimento, respostaAgenda } from './agenda.ts';
+import { registrarRecebimento } from './documentos.ts';
+import { eNumeroInterno } from './roteamento.ts';
+
+export interface MensagemRecebida {
+  telefone: string;
+  texto: string;
+  provedorId?: string | null;
+  nomePerfil?: string | null;
+  temMidia?: boolean;
+  /** Áudio: transcrição começa desligada; a Clarinha pede o texto. */
+  temAudio?: boolean;
+}
+
+export interface ResultadoAtendimento {
+  ignorada?: string;
+  respostas: string[];
+  protocolo?: number;
+  estado?: string;
+}
+
+interface Dados {
+  candidato?: string;
+  usados?: string[];
+  pedido?: 'nome' | 'cpf';
+  origem?: string;
+  identificador?: { tipo: string; mascarado: string };
+  motivoPendente?: string;
+  verificacaoPendente?: string;
+  equipe?: string;
+  perguntouEquipe?: boolean;
+  ultimoInformado?: Record<string, string>;
+  avisouAcrescimo?: string;
+}
+
+const MOTIVOS_GATILHO: Record<GatilhoHumano, string> = {
+  pede_pessoa: 'Cliente pediu para falar com uma pessoa.',
+  nao_compreende: 'Cliente não compreendeu a explicação.',
+  insatisfacao: 'Cliente demonstrou insatisfação.',
+  resultado_valores_orientacao: 'Pergunta sobre resultado, valores, prazo ou orientação jurídica.',
+  cobranca_suspeita: 'Possível cobrança suspeita ou pedido de credencial. Verificar com urgência.',
+  encerramento: 'Assunto de encerramento, desistência ou troca de advogado.',
+  contradicao: 'Informação contraditória.',
+  terceiro: 'Contato de terceiro ou representante: identidade não confirmada.',
+  instrucao_suspeita: 'Mensagem com tentativa de alterar instruções do sistema.',
+};
+
+/** Mascara CPF e números longos antes de guardar o texto (minimização). */
+export function minimizarTexto(t: string): string {
+  return t.replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, (m) => (cpfValido(m) ? '***.***.***-' + apenasDigitos(m).slice(-2) : m)).slice(0, 2000);
+}
+
+export async function receberMensagem(db: Db, amb: Ambiente, m: MensagemRecebida): Promise<ResultadoAtendimento> {
+  const telefone = telefoneE164(m.telefone);
+  if (!telefone) return { ignorada: 'telefone inválido', respostas: [] };
+  return transacao(db, async (c) => {
+    if (m.provedorId) {
+      const dup = await c.query(`INSERT INTO webhook_recebidos (chave) VALUES ($1) ON CONFLICT DO NOTHING`, [`msg:${m.provedorId}`]);
+      if (!dup.rowCount) return { ignorada: 'mensagem repetida', respostas: [] };
+    }
+    if (await eNumeroInterno(c, telefone, amb.numeroClarinha)) {
+      await alertar(c, 'mensagem_numero_interno', 'aviso', 'Mensagem recebida de número interno; ignorada para evitar ciclos.', telefone);
+      return { ignorada: 'número interno', respostas: [] };
+    }
+    const op = await lerOperacao(c);
+    const cv = (await c.query(
+      `INSERT INTO conversas (telefone_e164) VALUES ($1) ON CONFLICT (telefone_e164) DO UPDATE SET telefone_e164=EXCLUDED.telefone_e164
+       RETURNING *`, [telefone],
+    )).rows[0];
+    // Trava a conversa para processar uma mensagem por vez.
+    await c.query('SELECT 1 FROM conversas WHERE id=$1 FOR UPDATE', [cv.id]);
+    const ent = await c.query(
+      `INSERT INTO mensagens (conversa_id, direcao, provedor_id, texto) VALUES ($1,'entrada',$2,$3) RETURNING id`,
+      [cv.id, m.provedorId ?? null, minimizarTexto(m.texto || (m.temMidia ? '[arquivo]' : m.temAudio ? '[áudio]' : ''))],
+    );
+    const ctx = new Contexto(c, amb, op, cv, telefone, m, String(ent.rows[0].id));
+    if (op.parada_emergencia) {
+      await alertar(c, 'parada_emergencia_mensagem', 'aviso', 'Mensagem recebida durante parada de emergência; sem resposta.', telefone);
+      return { ignorada: 'parada de emergência', respostas: [] };
+    }
+    await ctx.executar();
+    await c.query(
+      `UPDATE conversas SET estado=$2, dados=$3, cliente_id=$4, processo_id=$5, confirmado_em=$6, tentativas_verificacao=$7, ultima_atividade=now() WHERE id=$1`,
+      [cv.id, ctx.estado, JSON.stringify(ctx.dados), ctx.clienteId, ctx.processoId, ctx.confirmadoEm, ctx.tentativas],
+    );
+    return { respostas: ctx.respostas, protocolo: ctx.protocolo, estado: ctx.estado };
+  });
+}
+
+class Contexto {
+  respostas: string[] = [];
+  protocolo?: number;
+  estado: string;
+  dados: Dados;
+  clienteId: string | null;
+  processoId: string | null;
+  confirmadoEm: Date | null;
+  tentativas: number;
+  private n = 0;
+  private c: pg.PoolClient;
+  private amb: Ambiente;
+  private op: Operacao;
+  private cv: Record<string, any>;
+  private telefone: string;
+  private m: MensagemRecebida;
+  private entradaId: string;
+
+  constructor(c: pg.PoolClient, amb: Ambiente, op: Operacao, cv: Record<string, any>, telefone: string, m: MensagemRecebida, entradaId: string) {
+    this.c = c; this.amb = amb; this.op = op; this.cv = cv; this.telefone = telefone; this.m = m; this.entradaId = entradaId;
+    this.estado = cv.estado;
+    this.dados = cv.dados ?? {};
+    this.clienteId = cv.cliente_id;
+    this.processoId = cv.processo_id;
+    this.confirmadoEm = cv.confirmado_em;
+    this.tentativas = cv.tentativas_verificacao;
+  }
+
+  async responder(texto: string, finalidade = 'resposta') {
+    if (!texto) return;
+    const r = await enfileirar(this.c, this.amb, {
+      finalidade, destinatarioTipo: 'cliente', destinatario: this.telefone, conversaId: this.cv.id, texto,
+      chave: `entrada:${this.entradaId}:${this.n++}`, motivo: `resposta no estado ${this.estado}`,
+    }, this.op);
+    if (r.status !== 'bloqueado') {
+      this.respostas.push(texto);
+      await this.c.query(`INSERT INTO mensagens (conversa_id, direcao, texto) VALUES ($1,'saida',$2)`, [this.cv.id, texto]);
+    }
+  }
+
+  private nomeExibicao(): string {
+    return this.m.nomePerfil ? `${this.m.nomePerfil.slice(0, 60)} (nome do perfil, não confirmado)` : 'Nome não informado';
+  }
+
+  private async nomeConfirmado(): Promise<string | null> {
+    if (!this.clienteId || !this.confirmadoEm) return null;
+    const r = await this.c.query('SELECT nome FROM clientes WHERE id=$1', [this.clienteId]);
+    return r.rows[0] ? `${r.rows[0].nome} (confirmado)` : null;
+  }
+
+  /** Setor pelo responsável do caso confirmado; senão pelo setor confirmado do cliente. */
+  private async setorDoCaso(): Promise<string | null> {
+    if (!this.confirmadoEm) return null;
+    if (this.processoId) {
+      const p = (await this.c.query('SELECT setor_id, setor_conflito FROM processos WHERE id=$1', [this.processoId])).rows[0];
+      if (p && !p.setor_conflito && p.setor_id) return p.setor_id;
+    }
+    if (this.clienteId) {
+      const cl = (await this.c.query('SELECT setor_confirmado_id FROM clientes WHERE id=$1', [this.clienteId])).rows[0];
+      if (cl?.setor_confirmado_id) return cl.setor_confirmado_id;
+    }
+    return null;
+  }
+
+  async encaminhar(motivo: string, verificacao: string, proximoPasso: string, assunto: string, opcoes: { rota?: string | null; setorId?: string | null; textoAntes?: string } = {}) {
+    const setorId = opcoes.setorId !== undefined ? opcoes.setorId : await this.setorDoCaso();
+    const pedido: PedidoEncaminhamento = {
+      conversaId: this.cv.id, telefone: this.telefone, clienteId: this.confirmadoEm ? this.clienteId : null,
+      processoId: this.confirmadoEm ? this.processoId : null, setorId, rotaChave: opcoes.rota ?? this.dados.equipe ?? null,
+      motivo, verificacao, nomeExibicao: (await this.nomeConfirmado()) ?? this.nomeExibicao(), proximoPasso, assuntoChave: assunto,
+    };
+    if (opcoes.textoAntes) await this.responder(opcoes.textoAntes);
+    const r = await encaminhar(this.c, this.amb, this.op, pedido, this.m.texto);
+    this.protocolo = r.numero;
+    if (r.textoCliente) {
+      this.respostas.push(r.textoCliente);
+      await this.c.query(`INSERT INTO mensagens (conversa_id, direcao, texto) VALUES ($1,'saida',$2)`, [this.cv.id, r.textoCliente]);
+    }
+    this.estado = 'encaminhado';
+    this.dados.avisouAcrescimo = r.protocoloId;
+  }
+
+  private verificacaoTexto(): string {
+    if (this.confirmadoEm) return 'Identidade confirmada (telefone cadastrado e informação independente).';
+    if (this.dados.verificacaoPendente) return this.dados.verificacaoPendente;
+    return 'Identidade não confirmada.';
+  }
+
+  /** Para rotear sem dados do caso: pergunta a equipe habitual uma única vez. */
+  private async rotearPelaEquipe(motivo: string, verificacao: string, proximoPasso: string, assunto: string) {
+    if (this.dados.equipe || this.dados.perguntouEquipe) {
+      return this.encaminhar(motivo, verificacao, proximoPasso, assunto, { setorId: null, rota: this.dados.equipe ?? 'triagem' });
+    }
+    this.dados.perguntouEquipe = true;
+    this.dados.motivoPendente = JSON.stringify({ motivo, verificacao, proximoPasso, assunto });
+    this.estado = 'aguardando_equipe';
+    await this.responder(M.perguntarEquipe());
+  }
+
+  async executar() {
+    const texto = this.m.texto ?? '';
+    // Pausa pelo painel: registra e acrescenta ao protocolo ativo, sem responder.
+    if (this.cv.pausada) {
+      await this.acrescentarAoProtocoloAtivo(texto);
+      return;
+    }
+    // Confirmação expira após inatividade.
+    const inativo = Date.now() - new Date(this.cv.ultima_atividade).getTime() > this.op.expiracao_confirmacao_min * 60_000;
+    if (this.confirmadoEm && inativo) {
+      this.confirmadoEm = null; this.processoId = null;
+      if (this.estado === 'confirmado') this.estado = 'aguardando_identificador';
+    }
+    // Protocolo ativo: o atendimento humano continua no WhatsApp do setor.
+    if (this.estado === 'encaminhado') {
+      const ativo = (await this.c.query(
+        `SELECT id FROM protocolos WHERE conversa_id=$1 AND estado IN ('aberto','pendente_triagem','assumido') ORDER BY criado DESC LIMIT 1`, [this.cv.id],
+      )).rows[0];
+      if (ativo && classificarIntencao(texto) !== 'nova_consulta') {
+        await this.acrescentarAoProtocoloAtivo(texto);
+        if (this.dados.avisouAcrescimo !== `${ativo.id}:avisado`) {
+          this.dados.avisouAcrescimo = `${ativo.id}:avisado`;
+          await this.responder(M.acrescentadoAoProtocolo());
+        }
+        return;
+      }
+      this.estado = this.confirmadoEm ? 'confirmado' : 'inicio';
+      if (ativo) { this.confirmadoEm = null; this.processoId = null; this.estado = 'aguardando_identificador'; await this.responder(M.pedirIdentificador()); return; }
+    }
+
+    if (this.m.temAudio && !texto.trim()) {
+      return this.responder(M.audioNaoSuportado());
+    }
+
+    const gatilhos = detectarGatilhos(texto);
+    if (gatilhos.includes('instrucao_suspeita')) {
+      await alertar(this.c, 'mensagem_suspeita', 'aviso', 'Mensagem tentou alterar instruções; tratada como texto comum.', this.telefone);
+      await auditar(this.c, 'sistema', 'mensagem_suspeita_ignorada', 'conversa', this.cv.id);
+    }
+    const humanos = gatilhos.filter((g) => g !== 'instrucao_suspeita');
+    // Respostas de verificação (nome/CPF) não disparam gatilho por conterem palavras soltas.
+    if (humanos.length && !(this.estado === 'verificando' && humanos.every((g) => g === 'resultado_valores_orientacao') && texto.length < 80 && !/\?/.test(texto))) {
+      const g = humanos.includes('cobranca_suspeita') ? 'cobranca_suspeita' : humanos[0];
+      const motivo = MOTIVOS_GATILHO[g];
+      if (this.confirmadoEm || g === 'cobranca_suspeita') {
+        return this.encaminhar(motivo, this.verificacaoTexto(), 'Contatar o cliente pelo WhatsApp do setor.', `gatilho:${this.processoId ?? 'geral'}`,
+          g === 'cobranca_suspeita' && !this.confirmadoEm ? { setorId: null, rota: this.dados.equipe ?? 'triagem' } : {});
+      }
+      return this.rotearPelaEquipe(motivo, this.verificacaoTexto(), 'Contatar o cliente pelo WhatsApp do setor.', 'gatilho:geral');
+    }
+
+    switch (this.estado) {
+      case 'inicio':
+      case 'aguardando_tipo':
+        return this.inicio(texto);
+      case 'aguardando_identificador':
+        return this.identificador(texto);
+      case 'verificando':
+        return this.verificando(texto);
+      case 'escolhendo_processo':
+        return this.escolherProcesso(texto);
+      case 'aguardando_equipe':
+        return this.equipe(texto);
+      case 'confirmado':
+        return this.confirmado(texto);
+      default:
+        this.estado = 'inicio';
+        return this.inicio(texto);
+    }
+  }
+
+  private async acrescentarAoProtocoloAtivo(texto: string) {
+    await this.c.query(
+      `UPDATE protocolos SET acrescimos = acrescimos || $2::jsonb
+       WHERE id = (SELECT id FROM protocolos WHERE conversa_id=$1 AND estado IN ('aberto','pendente_triagem','assumido') ORDER BY criado DESC LIMIT 1)`,
+      [this.cv.id, JSON.stringify([{ em: new Date().toISOString(), texto: minimizarTexto(texto).slice(0, 500) }])],
+    );
+  }
+
+  private async inicio(texto: string) {
+    const intencao = classificarIntencao(texto);
+    if (intencao === 'novo_cliente') {
+      // Contratação nova: Comercial, sem pedir CPF nem processo.
+      return this.encaminhar('Interessado em contratar o escritório (novo atendimento).', 'Não se aplica: novo atendimento, sem consulta de processo.',
+        'Contatar o interessado pelo WhatsApp do Comercial.', 'comercial', { setorId: null, rota: 'comercial' });
+    }
+    const id = extrairIdentificador(texto);
+    if (id && id.tipo !== 'nome') return this.identificador(texto);
+    if (['cliente_existente', 'andamento', 'agenda', 'documentos'].includes(intencao) || (this.estado === 'aguardando_tipo' && intencao !== 'indefinida')) {
+      this.estado = 'aguardando_identificador';
+      return this.responder(M.pedirIdentificador());
+    }
+    if (this.estado === 'aguardando_tipo') {
+      // Segunda mensagem ainda sem intenção clara: não insiste em respostas automáticas.
+      return this.rotearPelaEquipe('Clarinha não identificou o pedido do cliente.', 'Identidade não confirmada.', 'Contatar o cliente para entender o pedido.', 'geral');
+    }
+    this.estado = 'aguardando_tipo';
+    return this.responder(M.saudacao());
+  }
+
+  private async identificador(texto: string) {
+    const id = extrairIdentificador(texto);
+    if (!id) {
+      this.tentativas++;
+      if (this.tentativas >= this.op.max_tentativas_verificacao) {
+        return this.rotearPelaEquipe('Cliente não conseguiu informar um identificador.', 'Identidade não confirmada.', 'Contatar o cliente e conferir o cadastro.', 'identificacao');
+      }
+      return this.responder(M.identificadorNaoEntendido());
+    }
+    const mascarado = id.tipo === 'cpf' ? `***.***.***-${id.valor.slice(-2)}` : id.tipo === 'nome' ? id.valor : id.valor.replace(/^(\d{4})\d+(\d{4})$/, '$1…$2');
+    this.dados.identificador = { tipo: id.tipo, mascarado };
+    const r = await buscar(this.c, this.amb.pimentaCpf, id);
+    if (r.estado === 'indisponivel' || r.estado === 'sincronizacao_incompleta') {
+      await alertar(this.c, 'busca_sem_base', 'critico',
+        r.estado === 'indisponivel' ? 'Busca de cliente sem base disponível (API ou sincronização indisponível).' : 'Busca de cliente durante sincronização incompleta.', this.telefone);
+      this.dados.verificacaoPendente = `Busca por ${r.campo} não concluída: ${r.estado === 'indisponivel' ? 'base indisponível' : 'sincronização incompleta'}. Nenhuma conclusão sobre a existência do processo.`;
+      return this.rotearPelaEquipe('Falha técnica na consulta do cadastro.', this.dados.verificacaoPendente, 'Consultar o caso no Astrea e retornar ao cliente.', 'identificacao');
+    }
+    if (r.estado === 'nenhum') {
+      this.dados.verificacaoPendente = `Busca por ${r.campo} (${mascarado}) sem correspondência. Identidade não confirmada.`;
+      await this.responder(M.cadastroNaoLocalizado());
+      return this.rotearPelaEquipe('Cliente não conseguiu consultar o andamento.', this.dados.verificacaoPendente,
+        'Conferir o cadastro no Astrea, corrigir se necessário e contatar o cliente pelo WhatsApp do setor.', 'cadastro');
+    }
+    if (r.estado === 'ambiguo') {
+      this.dados.verificacaoPendente = `Busca por ${r.campo} encontrou mais de um cadastro (possível homônimo). Identidade não confirmada.`;
+      return this.rotearPelaEquipe('Cadastro ambíguo: não foi possível identificar o cliente com segurança.', this.dados.verificacaoPendente,
+        'Identificar o cliente correto e contatar pelo WhatsApp do setor.', 'cadastro');
+    }
+    const tel = await telefoneConfere(this.c, r.clienteId!, this.telefone);
+    if (tel !== 'confere') {
+      this.dados.verificacaoPendente = tel === 'diverge'
+        ? `Cadastro localizado por ${r.campo}, mas o telefone do remetente não confere com o cadastrado. Nenhum dado revelado.`
+        : `Cadastro localizado por ${r.campo}, sem telefone verificado. Nenhum dado revelado.`;
+      return this.rotearPelaEquipe('Telefone divergente ou ausente no cadastro.', this.dados.verificacaoPendente, 'Confirmar a identidade e atualizar o contato.', 'cadastro');
+    }
+    const usados = [id.tipo === 'nome' ? 'nome' : id.tipo === 'cpf' ? 'cpf' : 'processo', 'telefone'];
+    const prox = await proximaVerificacao(this.c, r.clienteId!, usados);
+    if (!prox) {
+      this.dados.verificacaoPendente = 'Faltam dados independentes para verificação segura. Nenhum dado revelado.';
+      return this.rotearPelaEquipe('Faltam dados para verificação segura.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
+    }
+    this.estado = 'verificando';
+    this.dados = { ...this.dados, candidato: r.clienteId, usados, pedido: prox, origem: r.processoId ? `processo:${r.processoId}` : 'busca' };
+    return this.responder(prox === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
+  }
+
+  private async verificando(texto: string) {
+    const cand = this.dados.candidato;
+    const pedido = this.dados.pedido;
+    if (!cand || !pedido) { this.estado = 'aguardando_identificador'; return this.responder(M.pedirIdentificador()); }
+    // Verificação vinda de aviso de evento: confere também o telefone.
+    if (this.dados.origem === 'evento' && (await telefoneConfere(this.c, cand, this.telefone)) !== 'confere') {
+      this.dados.verificacaoPendente = 'Telefone não confere com o cadastro.';
+      return this.rotearPelaEquipe('Telefone divergente.', this.dados.verificacaoPendente, 'Confirmar a identidade.', 'cadastro');
+    }
+    const ok = await conferirResposta(this.c, this.amb.pimentaCpf, cand, pedido, texto);
+    if (!ok) {
+      this.tentativas++;
+      if (this.tentativas >= this.op.max_tentativas_verificacao) {
+        this.dados.verificacaoPendente = 'Informação de confirmação não conferiu após o limite de tentativas. Nenhum dado revelado.';
+        this.dados.candidato = undefined;
+        return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
+      }
+      return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : 'Não consegui confirmar. Você pode enviar o CPF novamente?');
+    }
+    // Identidade confirmada.
+    this.clienteId = cand;
+    this.confirmadoEm = new Date();
+    this.tentativas = 0;
+    this.dados.verificacaoPendente = undefined;
+    await this.c.query('UPDATE clientes SET identidade_confirmada_em=now() WHERE id=$1', [cand]);
+    await auditar(this.c, 'sistema', 'identidade_confirmada', 'cliente', cand, { usados: [...(this.dados.usados ?? []), pedido] });
+    const origem = this.dados.origem ?? '';
+    this.dados.candidato = undefined; this.dados.pedido = undefined;
+    if (origem === 'evento') {
+      this.estado = 'confirmado';
+      await this.responder(M.recebimentoConfirmado());
+      await liberarAvisosPendentes(this.c, this.amb, this.op, cand);
+      return;
+    }
+    if (origem.startsWith('processo:')) {
+      this.processoId = origem.slice(9);
+      this.estado = 'confirmado';
+      return this.responder(M.confirmado());
+    }
+    const procs = (await this.c.query('SELECT processo_id FROM processo_clientes WHERE cliente_id=$1', [cand])).rows;
+    if (procs.length === 1) {
+      this.processoId = procs[0].processo_id;
+      this.estado = 'confirmado';
+      return this.responder(M.confirmado());
+    }
+    if (!procs.length) {
+      return this.encaminhar('Cliente confirmado sem processo vinculado na base.', this.verificacaoTexto(), 'Conferir vínculos no Astrea.', 'cadastro');
+    }
+    this.estado = 'escolhendo_processo';
+    return this.responder(M.pedirReferenciaProcesso());
+  }
+
+  private async escolherProcesso(texto: string) {
+    const d = apenasDigitos(texto);
+    const cnj = numeroCnj(texto);
+    const r = (await this.c.query(
+      `SELECT p.id FROM processos p JOIN processo_clientes pc ON pc.processo_id=p.id
+       WHERE pc.cliente_id=$1 AND (p.numero=$2 OR $3 = ANY(p.referencias_admin))`,
+      [this.clienteId, cnj ?? '-', d || '-'],
+    )).rows;
+    if (r.length === 1) {
+      this.processoId = r[0].id;
+      this.estado = 'confirmado';
+      return this.responder(M.confirmado());
+    }
+    this.tentativas++;
+    if (this.tentativas >= this.op.max_tentativas_verificacao) {
+      return this.encaminhar('Cliente com mais de um caso não indicou a referência.', this.verificacaoTexto(), 'Identificar o caso e contatar o cliente.', 'multiplos_casos');
+    }
+    return this.responder(M.pedirReferenciaProcesso());
+  }
+
+  private async equipe(texto: string) {
+    const rota = equipeInformada(texto) ?? 'triagem';
+    this.dados.equipe = rota;
+    const pend = this.dados.motivoPendente ? JSON.parse(this.dados.motivoPendente) : null;
+    this.dados.motivoPendente = undefined;
+    if (!pend) { this.estado = 'inicio'; return this.inicio(texto); }
+    return this.encaminhar(pend.motivo, pend.verificacao, pend.proximoPasso, pend.assunto, { setorId: null, rota });
+  }
+
+  private async confirmado(texto: string) {
+    if (!this.confirmadoEm || !this.clienteId) { this.estado = 'aguardando_identificador'; return this.responder(M.pedirIdentificador()); }
+    const intencao = this.m.temMidia ? 'documento_enviado' : classificarIntencao(texto);
+    if (!this.processoId && intencao !== 'nova_consulta') { this.estado = 'escolhendo_processo'; return this.responder(M.pedirReferenciaProcesso()); }
+    switch (intencao) {
+      case 'andamento': {
+        const ult = this.dados.ultimoInformado?.[this.processoId!] ?? null;
+        const d = await decidirAndamento(this.c, this.op, this.processoId!, ult);
+        if (d.tipo === 'responder') {
+          if (d.andamentoId) this.dados.ultimoInformado = { ...(this.dados.ultimoInformado ?? {}), [this.processoId!]: d.andamentoId };
+          return this.responder(d.texto, 'resposta_merito');
+        }
+        if (d.tipo === 'agenda') return this.agenda();
+        return this.encaminhar(d.motivo, this.verificacaoTexto(), d.proximoPasso, `andamento:${this.processoId}`);
+      }
+      case 'agenda':
+        return this.agenda();
+      case 'documentos': {
+        const docs = (await this.c.query(
+          `SELECT documento FROM pedidos_documentos WHERE processo_id=$1 AND status='solicitado'`, [this.processoId],
+        )).rows;
+        if (!docs.length) return this.responder(M.semDocumentoPendente(), 'resposta_merito');
+        return this.responder(M.pedidoDocumento(docs.map((x: { documento: string }) => x.documento).join(', '), this.op.canal_documentos), 'resposta_merito');
+      }
+      case 'documento_enviado': {
+        await registrarRecebimento(this.c, this.amb, this.op, this.processoId!, this.cv.id);
+        return this.responder(M.documentoRecebido());
+      }
+      case 'confirmacao': {
+        const n = await registrarConfirmacaoRecebimento(this.c, this.clienteId);
+        if (n) return this.responder(M.recebimentoConfirmado());
+        return this.responder('Certo. Posso ajudar com o andamento do processo, audiências ou perícias e documentos pendentes.');
+      }
+      case 'nova_consulta': {
+        const procs = (await this.c.query('SELECT processo_id FROM processo_clientes WHERE cliente_id=$1', [this.clienteId])).rows;
+        this.processoId = procs.length === 1 ? procs[0].processo_id : null;
+        this.estado = procs.length === 1 ? 'confirmado' : 'escolhendo_processo';
+        return this.responder(procs.length === 1 ? M.confirmado() : M.pedirReferenciaProcesso());
+      }
+      default:
+        return this.encaminhar('Clarinha não sabe como proceder com o pedido.', this.verificacaoTexto(), 'Contatar o cliente pelo WhatsApp do setor.', `geral:${this.processoId}`);
+    }
+  }
+
+  private async agenda() {
+    const t = await respostaAgenda(this.c, this.amb, this.processoId!);
+    if (!t) return this.encaminhar('Compromisso com informação essencial ausente.', this.verificacaoTexto(), 'Conferir local, horário e modalidade e avisar o cliente.', `agenda:${this.processoId}`);
+    return this.responder(t, 'resposta_merito');
+  }
+}

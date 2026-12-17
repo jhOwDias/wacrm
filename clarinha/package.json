@@ -1,0 +1,25 @@
+{
+  "name": "clarinha",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Clarinha: atendimento pelo WhatsApp exclusivo do escritório Alan Perin Advogados (projeto novo, independente do wacrm).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "migrate": "node src/cli.ts migrar",
+    "seed": "node src/cli.ts semear-ficticio",
+    "test": "node --test --test-concurrency=1 tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.0"
+  }
+}
