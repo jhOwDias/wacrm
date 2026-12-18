@@ -1,6 +1,6 @@
 # Relatório de aceite — Clarinha (fase offline)
 
-**Data:** 17/12/2026 · **Versão:** 0.3.0 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
+**Data:** 17/12/2026 · **Versão:** 0.4.0 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
 
 ## Como foi executado
 
@@ -20,7 +20,7 @@ npm run typecheck          # tsc --noEmit: sem erros
 
 ## Resultado
 
-**79 testes, 79 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
+**87 testes, 87 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
 
 | Cenário (seção 9) | Grupo de testes | Resultado |
 |---|---|---|
@@ -91,6 +91,14 @@ npm run typecheck          # tsc --noEmit: sem erros
   ✔ cada identificador inicia a busca separadamente e nenhum basta para divulgar
   ✔ não repete o CPF e não o guarda em claro
 ✔ Busca por nome, CPF e processo
+▶ Nome completo + CPF conferido no contato do CRM (o Astrea não guarda CPF)
+  ✔ pede nome e CPF, confere o CPF no CRM e libera o andamento
+  ✔ nome e CPF na mesma mensagem também funcionam
+  ✔ número do processo, depois nome e CPF
+  ✔ quem sabe o nome mas tem outro CPF no CRM não consulta o processo de outra pessoa
+  ✔ CPF certo da cliente, mas o contato do CRM deste celular é de outra pessoa: não confirma
+  ✔ sem CPF no contato do CRM: não revela nada e encaminha
+✔ Nome completo + CPF conferido no contato do CRM (o Astrea não guarda CPF)
 ▶ Cadastro não localizado
   ✔ avisa o cliente e o setor correto recebe resumo para corrigir o Astrea
   ✔ falha técnica não vira conclusão sobre o processo
@@ -160,6 +168,7 @@ npm run typecheck          # tsc --noEmit: sem erros
   ✔ mensagem vinda de número interno é ignorada, sem ciclo
   ✔ áudio pede a mensagem por escrito
   ✔ mensagem com instrução maliciosa não altera modo nem expõe segredo
+  ✔ lê o CPF do contato do CRM e confirma a identidade com nome + CPF
   ✔ token revogado vira alerta crítico sem expor o token
   ✔ piloto: só o número liberado recebe resposta real com Dry Run ligado
   ✔ piloto respeita a parada de emergência
@@ -204,16 +213,17 @@ npm run typecheck          # tsc --noEmit: sem erros
 ✔ Áreas pelo Astrea
 ▶ CRM Perin
   ✔ lê a data do CRM no horário de Campo Grande
+  ✔ lê o CPF dos campos do contato do CRM
   ✔ separa mensagens novas do cliente e numera repetidas do mesmo minuto
   ✔ transporte real nunca é construído sem CLARINHA_PERMITIR_ENVIO_REAL=sim
   ✔ limitador local por telefone
 ✔ CRM Perin
-ℹ tests 79
-ℹ suites 25
-ℹ pass 79
+ℹ tests 87
+ℹ suites 26
+ℹ pass 87
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 3833.980331
+ℹ duration_ms 3455.616135
 ```

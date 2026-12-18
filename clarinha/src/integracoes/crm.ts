@@ -1,4 +1,4 @@
-import { apenasDigitos, mesmoTelefone } from '../nucleo/texto.ts';
+import { apenasDigitos, cpfValido, mesmoTelefone } from '../nucleo/texto.ts';
 
 /**
  * Cliente da API pública do CRM Perin (functions/v1/cw-api).
@@ -33,6 +33,19 @@ export interface MensagemCrm {
   autor?: string | null;
   tipo?: string | null;
   texto?: string | null;
+}
+
+/** Contato do CRM ligado ao celular da conversa. O CPF só fica em memória, para conferência. */
+export interface ContatoCrm { nome: string | null; cpf: string | null }
+
+/** CPF dos campos personalizados do contato ("CPF", "CPF/CNPJ"...). CNPJ ou valor inválido: null. */
+export function cpfDosCampos(campos: Record<string, unknown> | null | undefined): string | null {
+  for (const [k, v] of Object.entries(campos ?? {})) {
+    if (!/cpf/i.test(k)) continue;
+    const d = apenasDigitos(String(v ?? ''));
+    if (d.length === 11 && cpfValido(d)) return d;
+  }
+  return null;
 }
 
 export type FetchCrm = (url: string, init: RequestInit) => Promise<Response>;
@@ -88,10 +101,14 @@ export class ClienteCrm {
     return { total: Number(j.total ?? 0), conversas: j.conversas ?? [] };
   }
 
-  async conversa(conversaId: string, mensagens = 30): Promise<{ conversa: ConversaCrm; mensagens: MensagemCrm[] }> {
-    const j = await this.chamar<{ conversa?: ConversaCrm; mensagens?: MensagemCrm[] }>('conversa.ver', {
+  async conversa(conversaId: string, mensagens = 30): Promise<{ conversa: ConversaCrm; mensagens: MensagemCrm[]; contato: ContatoCrm | null }> {
+    const j = await this.chamar<{ conversa?: ConversaCrm; mensagens?: MensagemCrm[]; contato?: { nome?: string | null; campos?: Record<string, unknown> | null } | null }>('conversa.ver', {
       conversa_id: conversaId, mensagens, notas_internas: false,
     });
-    return { conversa: j.conversa ?? ({ id: conversaId } as ConversaCrm), mensagens: j.mensagens ?? [] };
+    return {
+      conversa: j.conversa ?? ({ id: conversaId } as ConversaCrm),
+      mensagens: j.mensagens ?? [],
+      contato: j.contato ? { nome: j.contato.nome ?? null, cpf: cpfDosCampos(j.contato.campos) } : null,
+    };
   }
 }

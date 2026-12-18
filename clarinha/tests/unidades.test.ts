@@ -7,6 +7,7 @@ import { documentosExigidos } from '../src/atendimento/documentos.ts';
 import { extrairIdentificador, detectarGatilhos, classificarIntencao } from '../src/atendimento/classificador.ts';
 import { minimizarTexto } from '../src/atendimento/conversa.ts';
 import { lerDataCrm, novasDoCliente } from '../src/integracoes/recepcao.ts';
+import { cpfDosCampos } from '../src/integracoes/crm.ts';
 import { criarTransporte } from '../src/integracoes/transporte.ts';
 import { ambienteTeste } from './apoio.ts';
 import { mesmoTelefone, telefoneExibicao, normalizarNome, numeroCnj } from '../src/nucleo/texto.ts';
@@ -90,6 +91,12 @@ describe('CRM Perin', () => {
     assert.equal(lerDataCrm('17/12/2026 16:25', 'America/Campo_Grande')!.toISOString(), '2026-12-17T20:25:00.000Z');
     assert.equal(lerDataCrm('17/12/2026, 17:07', 'America/Campo_Grande')!.toISOString(), '2026-12-17T21:07:00.000Z');
     assert.equal(lerDataCrm('ontem', 'America/Campo_Grande'), null);
+  });
+  it('lê o CPF dos campos do contato do CRM', () => {
+    assert.equal(cpfDosCampos({ 'CPF/CNPJ': '042.520.110-43' }), '04252011043');
+    assert.equal(cpfDosCampos({ CPF: '11.222.333/0001-81' }), null);
+    assert.equal(cpfDosCampos({ Profissao: '04252011043' }), null);
+    assert.equal(cpfDosCampos(null), null);
   });
   it('separa mensagens novas do cliente e numera repetidas do mesmo minuto', () => {
     const msgs = [

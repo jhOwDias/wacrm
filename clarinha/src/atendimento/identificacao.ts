@@ -1,5 +1,5 @@
 import type { Executor } from '../nucleo/db.ts';
-import { hashCpf, mesmoTelefone, normalizarNome } from '../nucleo/texto.ts';
+import { apenasDigitos, hashCpf, mesmoTelefone, normalizarNome } from '../nucleo/texto.ts';
 import type { Identificador } from './classificador.ts';
 
 export type EstadoBusca = 'unico' | 'nenhum' | 'ambiguo' | 'indisponivel' | 'sincronizacao_incompleta';
@@ -73,4 +73,32 @@ export async function conferirResposta(c: Executor, pimenta: string, clienteId: 
   if (!cl) return false;
   if (pedido === 'nome') return normalizarNome(resposta.replace(/^(meu nome (completo )?(e|é)|me chamo|sou)\s+/i, '')) === cl.nome_normalizado;
   return !!cl.cpf_hash && hashCpf(resposta, pimenta) === cl.cpf_hash;
+}
+
+/**
+ * CPF conferido pelo CRM (o Astrea não guarda CPF). Exige as três coisas:
+ * o CPF informado é o do contato do CRM ligado a ESTE celular, e o nome desse contato é o
+ * mesmo nome do cliente no Astrea. Sem isso, alguém com o próprio CPF no CRM poderia
+ * se passar por outro cliente só sabendo o nome dele.
+ */
+export async function conferirCpfPeloCrm(
+  c: Executor, clienteId: string, resposta: string, contato: { nome: string | null; cpf: string | null } | null,
+): Promise<boolean> {
+  if (!contato?.cpf || !contato.nome) return false;
+  const cpf = apenasDigitos(resposta);
+  if (cpf.length !== 11 || cpf !== contato.cpf) return false;
+  const cl = (await c.query('SELECT nome_normalizado FROM clientes WHERE id=$1', [clienteId])).rows[0];
+  return !!cl && normalizarNome(contato.nome) === cl.nome_normalizado;
+}
+
+/** Depois da conferência pelo CRM: guarda o hash do CPF e o celular como contato verificado. */
+export async function salvarVinculoCrm(c: Executor, pimenta: string, clienteId: string, telefone: string, cpf: string | null): Promise<void> {
+  if (cpf) {
+    await c.query(`UPDATE clientes SET cpf_hash=coalesce(cpf_hash,$2), cpf_final=coalesce(cpf_final,$3) WHERE id=$1`, [clienteId, hashCpf(cpf, pimenta), cpf.slice(-2)]);
+  }
+  await c.query(
+    `INSERT INTO contatos (cliente_id, telefone_e164, origem, verificado, revisado_por) VALUES ($1,$2,'crm_conferido',true,'clarinha')
+     ON CONFLICT (cliente_id, telefone_e164) DO UPDATE SET verificado=true, ativo=true`,
+    [clienteId, telefone],
+  );
 }

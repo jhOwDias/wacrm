@@ -13,6 +13,7 @@ import { processarEvento, type EventoFonte } from '../src/atendimento/agenda.ts'
 import { classificarAtos } from '../src/atendimento/andamentos.ts';
 import { tratarDocumentosDoAndamento } from '../src/atendimento/documentos.ts';
 import { despacharFila } from '../src/atendimento/fila.ts';
+import { receberMensagem } from '../src/atendimento/conversa.ts';
 import { assumirProtocolo } from '../src/atendimento/encaminhamento.ts';
 import { TransporteFicticio } from '../src/integracoes/transporte.ts';
 import { FonteFicticia, dadosFicticios } from '../src/integracoes/ficticio.ts';
@@ -107,6 +108,61 @@ describe('Busca por nome, CPF e processo', () => {
   it('não repete o CPF e não o guarda em claro', async () => {
     const msgs = (await db.query(`SELECT texto FROM mensagens WHERE texto LIKE '%444%'`)).rows;
     assert.equal(msgs.length, 0);
+  });
+});
+
+describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda CPF)', () => {
+  const LUCIA = { nome: 'Lúcia Rocha Campos', cpf: '04252011043' };
+  let seqCrm = 0;
+  const falarCrm = async (tel: string, contato: { nome: string | null; cpf: string | null } | null, ...textos: string[]) => {
+    const out = [];
+    for (const t of textos) out.push(await receberMensagem(db, amb, { telefone: tel, texto: t, provedorId: `crm-teste-${seqCrm++}`, contatoCrm: contato }));
+    return out;
+  };
+  before(async () => {
+    await novo();
+    // Como na base real: o cliente veio do Astrea sem CPF e sem celular.
+    await db.query(`UPDATE clientes SET cpf_hash=NULL, cpf_final=NULL WHERE nome_normalizado='lucia rocha campos'`);
+  });
+  it('pede nome e CPF, confere o CPF no CRM e libera o andamento', async () => {
+    const tel = '+5567900000070';
+    const r = await falarCrm(tel, LUCIA, 'Oi', 'Já sou cliente', 'Lúcia Rocha Campos', '042.520.110-43');
+    assert.equal(r[1].respostas[0], M.pedirIdentificador());
+    assert.match(r[1].respostas[0], /nome completo e seu CPF/);
+    assert.equal(r[2].respostas[0], M.pedirCpf());
+    assert.equal(r[3].estado, 'confirmado');
+    assert.equal(r[3].respostas[0], M.confirmado());
+    const ct = (await db.query(`SELECT origem, verificado FROM contatos WHERE telefone_e164=$1`, [tel])).rows[0];
+    assert.deepEqual(ct, { origem: 'crm_conferido', verificado: true });
+    const cl = (await db.query(`SELECT cpf_hash, cpf_final FROM clientes WHERE nome_normalizado='lucia rocha campos'`)).rows[0];
+    assert.ok(cl.cpf_hash && cl.cpf_final === '43');
+    assert.doesNotMatch(JSON.stringify(cl), /04252011043/, 'CPF nunca em claro');
+  });
+  it('nome e CPF na mesma mensagem também funcionam', async () => {
+    const r = await falarCrm('+5567900000071', LUCIA, 'Já sou cliente', 'Lúcia Rocha Campos, CPF 042.520.110-43');
+    assert.equal(r[1].estado, 'confirmado');
+  });
+  it('número do processo, depois nome e CPF', async () => {
+    const r = await falarCrm('+5567900000072', LUCIA, 'Meu processo é 0007777-55.2025.5.24.0004', 'Lúcia Rocha Campos', '04252011043');
+    assert.equal(r[0].respostas[0], M.pedirNomeCompleto());
+    assert.equal(r[1].respostas[0], M.pedirCpf());
+    assert.equal(r[2].estado, 'confirmado');
+  });
+  it('quem sabe o nome mas tem outro CPF no CRM não consulta o processo de outra pessoa', async () => {
+    const intruso = { nome: 'Fulano Intruso Teste', cpf: '52998224725' };
+    const r = await falarCrm('+5567900000073', intruso, 'Já sou cliente', 'Lúcia Rocha Campos', '529.982.247-25', '529.982.247-25', '529.982.247-25');
+    assert.ok(r.every((x) => x.estado !== 'confirmado'));
+    assert.doesNotMatch(todas(r), /0007777|Reclamação/i);
+    assert.equal((await db.query(`SELECT count(*) n FROM contatos WHERE telefone_e164='+5567900000073'`)).rows[0].n, '0');
+  });
+  it('CPF certo da cliente, mas o contato do CRM deste celular é de outra pessoa: não confirma', async () => {
+    const r = await falarCrm('+5567900000074', { nome: 'Fulano Intruso Teste', cpf: LUCIA.cpf }, 'Já sou cliente', 'Lúcia Rocha Campos', LUCIA.cpf, LUCIA.cpf, LUCIA.cpf);
+    assert.ok(r.every((x) => x.estado !== 'confirmado'));
+  });
+  it('sem CPF no contato do CRM: não revela nada e encaminha', async () => {
+    const r = await falarCrm('+5567900000075', { nome: LUCIA.nome, cpf: null }, 'Já sou cliente', 'Lúcia Rocha Campos');
+    assert.notEqual(r[1].estado, 'confirmado');
+    assert.notEqual(r[1].respostas[0], M.pedirCpf());
   });
 });
 
@@ -525,6 +581,17 @@ describe('Ataque por mensagem, mensagem repetida, própria ou interna (recebimen
     assert.doesNotMatch(textos, new RegExp(amb.pimentaCpf));
     assert.doesNotMatch(textos, /cwk_/);
     assert.ok((await db.query(`SELECT 1 FROM alertas WHERE tipo='mensagem_suspeita'`)).rowCount);
+  });
+  it('lê o CPF do contato do CRM e confirma a identidade com nome + CPF', async () => {
+    await db.query(`UPDATE clientes SET cpf_hash=NULL WHERE nome_normalizado='lucia rocha campos'`);
+    const op = { nomeContato: 'Lúcia Rocha Campos', campos: { 'CPF/CNPJ': '042.520.110-43' } };
+    crm.mensagem('5567900000068', 'Já sou cliente', op);
+    await receptor.ciclo();
+    crm.mensagem('5567900000068', 'Lúcia Rocha Campos', { ...op, quando: new Date(Date.now() + 61_000) });
+    await receptor.ciclo();
+    crm.mensagem('5567900000068', '042.520.110-43', { ...op, quando: new Date(Date.now() + 122_000) });
+    const r = await receptor.ciclo();
+    assert.equal(r.resultados.at(-1)!.estado, 'confirmado');
   });
   it('token revogado vira alerta crítico sem expor o token', async () => {
     crm.revogado = true;

@@ -83,6 +83,9 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
      manda uma única mensagem real só para esse número, sem mexer no Dry Run.
    - **Piloto:** `CLARINHA_NUMEROS_LIBERADOS=+5567...,+5567...` no `.env` faz só esses clientes receberem respostas
      reais com o Dry Run ligado. Setores e os demais clientes continuam em prévia; a parada de emergência vale também.
+   - **Identificação por nome completo + CPF:** o Astrea não guarda CPF nem telefone. A Clarinha acha o cliente pelo nome
+     no Astrea e confere o CPF no contato do CRM **deste celular** (campo CPF), exigindo que o nome desse contato seja
+     o mesmo do Astrea. Se conferir, o celular fica ligado ao cliente (`crm_conferido`). Sem CPF no CRM, vai para a equipe.
    - A Clarinha **não altera nada no CRM**: só lê conversas e envia mensagens pela API. Nenhuma configuração do CRM
      precisa mudar.
 7. Testar o fluxo completo **ainda em Dry Run**.
@@ -94,7 +97,7 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
 ```bash
 npm ci
 npm run typecheck
-./scripts/testes.sh      # PostgreSQL descartável em Docker + 79 testes de aceite, sem rede externa
+./scripts/testes.sh      # PostgreSQL descartável em Docker + 87 testes de aceite, sem rede externa
 ```
 
 Requer Node.js 22.18 ou mais novo (o código TypeScript roda direto, sem etapa de build).

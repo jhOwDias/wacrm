@@ -89,6 +89,7 @@ export class ReceptorCrm {
               nomePerfil: cv.nome ?? null,
               temAudio: audio,
               temMidia: midia,
+              contatoCrm: det.contato,
             }));
             n++;
           }

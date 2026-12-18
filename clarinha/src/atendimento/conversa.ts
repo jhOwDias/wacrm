@@ -7,8 +7,8 @@ import { apenasDigitos, cpfValido, numeroCnj, telefoneE164 } from '../nucleo/tex
 import { M } from './modelos.ts';
 import { enfileirar } from './fila.ts';
 import { encaminhar, type PedidoEncaminhamento } from './encaminhamento.ts';
-import { classificarIntencao, detectarGatilhos, equipeInformada, extrairIdentificador, type GatilhoHumano } from './classificador.ts';
-import { buscar, conferirResposta, proximaVerificacao, telefoneConfere } from './identificacao.ts';
+import { classificarIntencao, detectarGatilhos, equipeInformada, extrairIdentificador, extrairNome, type GatilhoHumano } from './classificador.ts';
+import { buscar, conferirCpfPeloCrm, conferirResposta, proximaVerificacao, salvarVinculoCrm, telefoneConfere } from './identificacao.ts';
 import { decidirAndamento } from './andamentos.ts';
 import { liberarAvisosPendentes, registrarConfirmacaoRecebimento, respostaAgenda } from './agenda.ts';
 import { registrarRecebimento } from './documentos.ts';
@@ -22,6 +22,11 @@ export interface MensagemRecebida {
   temMidia?: boolean;
   /** Áudio: transcrição começa desligada; a Clarinha pede o texto. */
   temAudio?: boolean;
+  /**
+   * Contato do CRM ligado a ESTE celular (só leitura, vindo de conversa.ver). O CPF fica só em memória:
+   * serve para conferir o CPF informado pelo cliente, já que o Astrea não guarda CPF.
+   */
+  contatoCrm?: { nome: string | null; cpf: string | null } | null;
 }
 
 export interface ResultadoAtendimento {
@@ -35,6 +40,9 @@ interface Dados {
   candidato?: string;
   usados?: string[];
   pedido?: 'nome' | 'cpf';
+  /** Verificação pelo contato do CRM: o que ainda falta conferir. */
+  faltam?: ('nome' | 'cpf')[];
+  modo?: 'crm';
   origem?: string;
   identificador?: { tipo: string; mascarado: string };
   motivoPendente?: string;
@@ -309,7 +317,14 @@ class Contexto {
     }
     const mascarado = id.tipo === 'cpf' ? `***.***.***-${id.valor.slice(-2)}` : id.tipo === 'nome' ? id.valor : id.valor.replace(/^(\d{4})\d+(\d{4})$/, '$1…$2');
     this.dados.identificador = { tipo: id.tipo, mascarado };
-    const r = await buscar(this.c, this.amb.pimentaCpf, id);
+    // Nome e CPF na mesma mensagem: busca pelo nome e já leva o CPF para a conferência.
+    const cpfJunto = id.tipo === 'cpf' ? id.valor : null;
+    const nomeJunto = cpfJunto ? extrairNome(texto.replace(/\d{3}\.?\d{3}\.?\d{3}-?\d{2}/, ' ').replace(/\b(cpf|e|meu)\b[:,]?/gi, ' ').replace(/\s+/g, ' ')) : null;
+    let r = await buscar(this.c, this.amb.pimentaCpf, nomeJunto ? { tipo: 'nome', valor: nomeJunto } : id);
+    // CPF que o Astrea não tem: se for o CPF do contato do CRM deste celular, busca o cliente pelo nome desse contato.
+    if (!nomeJunto && cpfJunto && r.estado === 'nenhum' && this.m.contatoCrm?.cpf === cpfJunto && this.m.contatoCrm.nome) {
+      r = await buscar(this.c, this.amb.pimentaCpf, { tipo: 'nome', valor: this.m.contatoCrm.nome });
+    }
     if (r.estado === 'indisponivel' || r.estado === 'sincronizacao_incompleta') {
       await alertar(this.c, 'busca_sem_base', 'critico',
         r.estado === 'indisponivel' ? 'Busca de cliente sem base disponível (API ou sincronização indisponível).' : 'Busca de cliente durante sincronização incompleta.', this.telefone);
@@ -328,10 +343,28 @@ class Contexto {
         'Identificar o cliente correto e contatar pelo WhatsApp do setor.', 'cadastro');
     }
     const tel = await telefoneConfere(this.c, r.clienteId!, this.telefone);
+    if (tel !== 'confere' && this.m.contatoCrm?.cpf) {
+      // Celular sem vínculo local, mas o contato do CRM deste celular tem CPF: confere nome completo + CPF.
+      const faltam: ('nome' | 'cpf')[] = [];
+      if (!(id.tipo === 'nome' || nomeJunto)) faltam.push('nome');
+      let usados = [id.tipo === 'nome' || nomeJunto ? 'nome' : id.tipo === 'cpf' ? 'cpf' : 'processo'];
+      if (cpfJunto) {
+        if (!(await conferirCpfPeloCrm(this.c, r.clienteId!, cpfJunto, this.m.contatoCrm))) {
+          this.dados.verificacaoPendente = 'CPF informado não confere com o contato do CRM deste celular. Nenhum dado revelado.';
+          return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
+        }
+        usados = [...usados, 'cpf'];
+      } else faltam.push('cpf');
+      this.dados = { ...this.dados, candidato: r.clienteId, usados, modo: 'crm', faltam, origem: r.processoId ? `processo:${r.processoId}` : 'busca' };
+      if (!faltam.length) return this.verificando('', true);
+      this.estado = 'verificando';
+      this.dados.pedido = faltam[0];
+      return this.responder(faltam[0] === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
+    }
     if (tel !== 'confere') {
       this.dados.verificacaoPendente = tel === 'diverge'
         ? `Cadastro localizado por ${r.campo}, mas o telefone do remetente não confere com o cadastrado. Nenhum dado revelado.`
-        : `Cadastro localizado por ${r.campo}, sem telefone verificado. Nenhum dado revelado.`;
+        : `Cadastro localizado por ${r.campo}, sem telefone verificado e sem CPF no contato do CRM. Nenhum dado revelado.`;
       return this.rotearPelaEquipe('Telefone divergente ou ausente no cadastro.', this.dados.verificacaoPendente, 'Confirmar a identidade e atualizar o contato.', 'cadastro');
     }
     const usados = [id.tipo === 'nome' ? 'nome' : id.tipo === 'cpf' ? 'cpf' : 'processo', 'telefone'];
@@ -345,16 +378,43 @@ class Contexto {
     return this.responder(prox === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
   }
 
-  private async verificando(texto: string) {
+  private async verificando(texto: string, jaConferido = false) {
     const cand = this.dados.candidato;
     const pedido = this.dados.pedido;
-    if (!cand || !pedido) { this.estado = 'aguardando_identificador'; return this.responder(M.pedirIdentificador()); }
+    if (!cand || (!pedido && !jaConferido)) { this.estado = 'aguardando_identificador'; return this.responder(M.pedirIdentificador()); }
+    if (!jaConferido && this.dados.modo === 'crm') {
+      const ok = pedido === 'cpf'
+        ? await conferirCpfPeloCrm(this.c, cand, texto, this.m.contatoCrm ?? null)
+        : await conferirResposta(this.c, this.amb.pimentaCpf, cand, 'nome', texto);
+      if (!ok) {
+        this.tentativas++;
+        if (this.tentativas >= this.op.max_tentativas_verificacao) {
+          this.dados.verificacaoPendente = 'Nome ou CPF não conferiu (CPF conferido no contato do CRM) após o limite de tentativas. Nenhum dado revelado.';
+          this.dados.candidato = undefined; this.dados.modo = undefined; this.dados.faltam = undefined;
+          return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
+        }
+        return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : 'Não consegui confirmar. Você pode enviar o CPF novamente?');
+      }
+      this.dados.usados = [...(this.dados.usados ?? []), pedido!];
+      this.dados.faltam = (this.dados.faltam ?? []).filter((x) => x !== pedido);
+      if (this.dados.faltam.length) {
+        this.dados.pedido = this.dados.faltam[0];
+        return this.responder(this.dados.pedido === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
+      }
+      jaConferido = true;
+    }
+    if (jaConferido) {
+      // Nome do Astrea + CPF do contato do CRM conferidos: guarda o vínculo para as próximas conversas.
+      await salvarVinculoCrm(this.c, this.amb.pimentaCpf, cand, this.telefone, this.m.contatoCrm?.cpf ?? null);
+      this.dados.modo = undefined; this.dados.faltam = undefined;
+      return this.identidadeConfirmada(cand, 'crm');
+    }
     // Verificação vinda de aviso de evento: confere também o telefone.
     if (this.dados.origem === 'evento' && (await telefoneConfere(this.c, cand, this.telefone)) !== 'confere') {
       this.dados.verificacaoPendente = 'Telefone não confere com o cadastro.';
       return this.rotearPelaEquipe('Telefone divergente.', this.dados.verificacaoPendente, 'Confirmar a identidade.', 'cadastro');
     }
-    const ok = await conferirResposta(this.c, this.amb.pimentaCpf, cand, pedido, texto);
+    const ok = await conferirResposta(this.c, this.amb.pimentaCpf, cand, pedido!, texto);
     if (!ok) {
       this.tentativas++;
       if (this.tentativas >= this.op.max_tentativas_verificacao) {
@@ -364,7 +424,10 @@ class Contexto {
       }
       return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : 'Não consegui confirmar. Você pode enviar o CPF novamente?');
     }
-    // Identidade confirmada.
+    return this.identidadeConfirmada(cand, pedido!);
+  }
+
+  private async identidadeConfirmada(cand: string, pedido: string) {
     this.clienteId = cand;
     this.confirmadoEm = new Date();
     this.tentativas = 0;

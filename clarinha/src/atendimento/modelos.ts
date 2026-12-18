@@ -7,9 +7,9 @@ import { contarEmojis, telefoneExibicao } from '../nucleo/texto.ts';
 export const M = {
   saudacao: () => 'Olá! Sou a Clarinha. Você já é cliente ou gostaria de falar sobre um novo atendimento?',
   pedirIdentificador: () =>
-    'Para localizar seu processo, você pode me enviar seu nome completo, CPF ou número do processo. Basta um deles.',
+    'Para localizar seu processo, você pode me enviar seu nome completo e seu CPF? Se preferir, pode mandar o número do processo.',
   identificadorNaoEntendido: () =>
-    'Não consegui entender. Você pode me enviar seu nome completo, CPF ou número do processo? Basta um deles.',
+    'Não consegui entender. Você pode me enviar seu nome completo e seu CPF, ou o número do processo?',
   pedirNomeCompleto: () => 'Obrigada. Para sua segurança, você pode me confirmar seu nome completo?',
   pedirCpf: () => 'Obrigada. Para sua segurança, você pode me confirmar seu CPF?',
   pedirReferenciaProcesso: () =>

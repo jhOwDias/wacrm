@@ -81,7 +81,7 @@ export function dataCrm(d: Date): string {
   return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}`;
 }
 
-interface ConvFicticia { id: string; canal_id: string; telefone: string; nome: string; grupo: boolean; ultima_msg_at: string; mensagens: any[] }
+interface ConvFicticia { id: string; canal_id: string; telefone: string; nome: string; grupo: boolean; ultima_msg_at: string; mensagens: any[]; campos?: Record<string, string> }
 
 /** Imita a API pública do CRM Perin (POST + JSON + x-api-key) sem rede. */
 export class CrmFicticio {
@@ -93,11 +93,11 @@ export class CrmFicticio {
   revogado = false;
   private seq = 0;
 
-  mensagem(telefone: string, texto: string, opcoes: { de?: string; tipo?: string; grupo?: boolean; canal?: string; quando?: Date } = {}): string {
+  mensagem(telefone: string, texto: string, opcoes: { de?: string; tipo?: string; grupo?: boolean; canal?: string; quando?: Date; nomeContato?: string; campos?: Record<string, string> } = {}): string {
     const quando = opcoes.quando ?? new Date(Date.now() + 1000);
     let cv = this.conversas.find((c) => c.telefone === telefone && c.canal_id === (opcoes.canal ?? this.canalClarinha));
     if (!cv) {
-      cv = { id: `conv-${++this.seq}`, canal_id: opcoes.canal ?? this.canalClarinha, telefone, nome: 'Contato fictício', grupo: !!opcoes.grupo, ultima_msg_at: quando.toISOString(), mensagens: [] };
+      cv = { id: `conv-${++this.seq}`, canal_id: opcoes.canal ?? this.canalClarinha, telefone, nome: opcoes.nomeContato ?? 'Contato fictício', grupo: !!opcoes.grupo, ultima_msg_at: quando.toISOString(), mensagens: [], campos: opcoes.campos };
       this.conversas.push(cv);
     }
     cv.mensagens.push({ data: dataCrm(quando), de: opcoes.de ?? 'cliente', autor: null, tipo: opcoes.tipo ?? 'texto', texto });
@@ -129,8 +129,8 @@ export class CrmFicticio {
         const cv = this.conversas.find((c) => c.id === corpo.conversa_id);
         if (!cv) return new Response(JSON.stringify({ error: 'Conversa não encontrada' }), { status: 404 });
         const msgs = cv.mensagens.filter((m) => corpo.notas_internas !== false || m.de !== 'nota interna');
-        const { mensagens, ...conversa } = cv;
-        return ok({ conversa, mensagens: msgs.slice(-(corpo.mensagens ?? 30)) });
+        const { mensagens, campos, ...conversa } = cv;
+        return ok({ conversa, contato: { id: 'ct-' + cv.id, nome: cv.nome, telefone: cv.telefone, campos: campos ?? {} }, mensagens: msgs.slice(-(corpo.mensagens ?? 30)) });
       }
       case 'mensagem.enviar':
         this.enviados.push(corpo);
