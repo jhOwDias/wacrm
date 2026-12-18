@@ -93,14 +93,14 @@ export class CrmFicticio {
   revogado = false;
   private seq = 0;
 
-  mensagem(telefone: string, texto: string, opcoes: { de?: string; tipo?: string; grupo?: boolean; canal?: string; quando?: Date; nomeContato?: string; campos?: Record<string, string> } = {}): string {
+  mensagem(telefone: string, texto: string, opcoes: { de?: string; autor?: string; tipo?: string; grupo?: boolean; canal?: string; quando?: Date; nomeContato?: string; campos?: Record<string, string> } = {}): string {
     const quando = opcoes.quando ?? new Date(Date.now() + 1000);
     let cv = this.conversas.find((c) => c.telefone === telefone && c.canal_id === (opcoes.canal ?? this.canalClarinha));
     if (!cv) {
       cv = { id: `conv-${++this.seq}`, canal_id: opcoes.canal ?? this.canalClarinha, telefone, nome: opcoes.nomeContato ?? 'Contato fictício', grupo: !!opcoes.grupo, ultima_msg_at: quando.toISOString(), mensagens: [], campos: opcoes.campos };
       this.conversas.push(cv);
     }
-    cv.mensagens.push({ data: dataCrm(quando), de: opcoes.de ?? 'cliente', autor: null, tipo: opcoes.tipo ?? 'texto', texto });
+    cv.mensagens.push({ data: dataCrm(quando), de: opcoes.de ?? 'cliente', autor: opcoes.autor ?? null, tipo: opcoes.tipo ?? 'texto', texto });
     cv.ultima_msg_at = quando.toISOString();
     return cv.id;
   }

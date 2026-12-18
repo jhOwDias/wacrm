@@ -79,6 +79,9 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
    - **Recebimento:** o CRM não envia webhooks a integrações. A Clarinha consulta `conversas.listar` do setor dela a
      cada 15 s (`CRM_INTERVALO_SEG`) e lê as mensagens novas com `conversa.ver`. Não precisa de túnel nem de
      endereço público. Na primeira consulta ela marca o início e não responde ao que chegou antes.
+   - **Convivência com o Muse / atendentes:** se alguém (o Muse ligado ao CRM ou um atendente) respondeu a conversa
+     pelo CRM nos últimos 30 min (`CLARINHA_CEDER_MIN`, 0 desliga), a Clarinha fica calada nessa conversa e registra
+     um alerta informativo no painel. Mensagens com autor "Clarinha" ou com texto que ela mesma enviou não contam.
    - **Teste de envio:** com `CLARINHA_NUMERO_TESTE` no `.env`, `docker compose -p clarinha exec app node src/cli.ts testar-envio --numero <o mesmo número>`
      manda uma única mensagem real só para esse número, sem mexer no Dry Run.
    - **Piloto:** `CLARINHA_NUMEROS_LIBERADOS=+5567...,+5567...` no `.env` faz só esses clientes receberem respostas

@@ -45,6 +45,13 @@ export class ReceptorCrm {
     return new Date((await this.db.query(`SELECT valor FROM config WHERE chave='crm_inicio'`)).rows[0].valor);
   }
 
+  /** Textos que a própria Clarinha mandou a este número (para não confundir com outro atendente). */
+  private async textosDaClarinha(telefone: string): Promise<Set<string>> {
+    const r = await this.db.query(
+      `SELECT texto FROM fila_saida WHERE destinatario_e164=$1 AND criado > now() - interval '2 days'`, [telefone]);
+    return new Set(r.rows.map((x: { texto: string }) => normalizarTexto(x.texto)));
+  }
+
   /** Uma rodada de consulta. Devolve quantas mensagens de clientes foram entregues ao atendimento. */
   async ciclo(): Promise<{ conversas: number; mensagens: number; resultados: ResultadoAtendimento[] }> {
     if (this.rodando) return { conversas: 0, mensagens: 0, resultados: [] };
@@ -73,8 +80,19 @@ export class ReceptorCrm {
         if (ultimaMsg <= marca) continue;
         const det = await this.crm.conversa(cv.id, 30);
         const telefone = telefoneE164(String(det.conversa.telefone ?? cv.telefone ?? ''));
+        const novas = telefone ? novasDoCliente(det.mensagens, marca, this.amb.fusoEscritorio) : [];
+        if (telefone && novas.length && this.amb.cederMin > 0) {
+          const proprios = await this.textosDaClarinha(telefone);
+          const outro = outroAtendenteRecente(det.mensagens, proprios, new Date(), this.amb.cederMin, this.amb.fusoEscritorio);
+          if (outro) {
+            // Outra pessoa ou agente (ex.: Muse pelo CRM) está conversando: a Clarinha não responde por cima.
+            await alertar(this.db, 'conversa_com_outro_atendente', 'info',
+              `Conversa respondida por "${outro}" nos últimos ${this.amb.cederMin} min; a Clarinha ficou calada.`, mascararTelefone(telefone));
+            novas.length = 0;
+          }
+        }
         if (telefone) {
-          for (const m of novasDoCliente(det.mensagens, marca, this.amb.fusoEscritorio)) {
+          for (const m of novas) {
             if (this.limitador && !(await this.limitador.permitir(telefone))) {
               await alertar(this.db, 'excesso_mensagens', 'aviso', 'Excesso de mensagens de um mesmo número; descartadas temporariamente.', mascararTelefone(telefone));
               continue;
@@ -148,4 +166,24 @@ export function novasDoCliente(msgs: MensagemCrm[], marca: Date, fuso: string): 
     out.push({ msg: m, ordem });
   }
   return out;
+}
+
+function normalizarTexto(t: string): string {
+  return String(t ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Nome de quem respondeu pelo escritório nos últimos `minutos`, quando não foi a Clarinha (autor diferente e
+ * texto que ela não enviou). Serve para ela ceder a conversa ao Muse ou a um atendente. null = ninguém.
+ */
+export function outroAtendenteRecente(msgs: MensagemCrm[], proprios: Set<string>, agora: Date, minutos: number, fuso: string): string | null {
+  for (const m of msgs) {
+    if (m.de !== 'escritorio') continue;
+    const t = lerDataCrm(m.data, fuso);
+    if (!t || agora.getTime() - t.getTime() > minutos * 60_000) continue;
+    if (/clarinha/i.test(String(m.autor ?? ''))) continue;
+    if (proprios.has(normalizarTexto(String(m.texto ?? '')))) continue;
+    return String(m.autor ?? '').trim() || 'outro atendente';
+  }
+  return null;
 }

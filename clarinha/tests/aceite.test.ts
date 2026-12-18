@@ -20,7 +20,7 @@ import { FonteFicticia, dadosFicticios } from '../src/integracoes/ficticio.ts';
 import { ErroFonte, type Fonte } from '../src/integracoes/astrea.ts';
 import { sincronizar, reavaliarEncerramento } from '../src/integracoes/sincronizacao.ts';
 import { ClienteCrm } from '../src/integracoes/crm.ts';
-import { ReceptorCrm } from '../src/integracoes/recepcao.ts';
+import { ReceptorCrm, outroAtendenteRecente } from '../src/integracoes/recepcao.ts';
 import { TransporteCrm } from '../src/integracoes/transporte.ts';
 
 const amb = ambienteTeste();
@@ -716,6 +716,34 @@ describe('Ataque por mensagem, mensagem repetida, própria ou interna (recebimen
     await receptor.ciclo();
     assert.equal(await entradas('+5567900000062'), 1);
     assert.equal(await entradas('+5567900000064'), 0);
+  });
+  it('Clarinha fica calada quando outro atendente ou agente (Muse) respondeu há pouco pelo CRM', async () => {
+    crm.mensagem('5567900000077', 'Oi');
+    await receptor.ciclo();
+    assert.equal(await entradas('+5567900000077'), 1);
+    // A resposta da própria Clarinha (autor Clarinha) não a faz ceder.
+    crm.mensagem('5567900000077', 'qualquer texto', { de: 'escritorio', autor: 'Clarinha' });
+    crm.mensagem('5567900000077', 'Quero saber do meu processo', { quando: new Date(Date.now() + 61_000) });
+    await receptor.ciclo();
+    assert.equal(await entradas('+5567900000077'), 2);
+    // O Muse responde pelo CRM com outro autor: a Clarinha não responde por cima.
+    crm.mensagem('5567900000077', 'Olá, aqui é o Muse, posso ajudar?', { de: 'escritorio', autor: 'Jhow', quando: new Date(Date.now() + 62_000) });
+    crm.mensagem('5567900000077', 'Tenho uma dúvida', { quando: new Date(Date.now() + 125_000) });
+    await receptor.ciclo();
+    assert.equal(await entradas('+5567900000077'), 2);
+    assert.ok((await db.query(`SELECT 1 FROM alertas WHERE tipo='conversa_com_outro_atendente'`)).rowCount);
+  });
+  it('outroAtendenteRecente ignora mensagens antigas e textos enviados pela Clarinha', () => {
+    const agora = new Date('2026-12-18T19:00:00Z');
+    const m = (min: number, texto: string, autor: string | null = 'Atendente') => {
+      const d = new Date(agora.getTime() - min * 60_000);
+      const p = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Campo_Grande', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+      return { data: p, de: 'escritorio', autor, tipo: 'texto', texto };
+    };
+    const fuso = 'America/Campo_Grande';
+    assert.equal(outroAtendenteRecente([m(45, 'oi')], new Set(), agora, 30, fuso), null);
+    assert.equal(outroAtendenteRecente([m(5, 'Olá  Mundo', null)], new Set(['olá mundo']), agora, 30, fuso), null);
+    assert.equal(outroAtendenteRecente([m(5, 'oi')], new Set(), agora, 30, fuso), 'Atendente');
   });
   it('mensagem vinda de número interno é ignorada, sem ciclo', async () => {
     crm.mensagem('556791327557', 'Retorno necessário • Protocolo 1');

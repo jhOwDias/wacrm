@@ -16,6 +16,11 @@ export interface Ambiente {
   /** API pública do CRM Perin (functions/v1/cw-api): envio por mensagem.enviar e recebimento por consulta. */
   crm: { url: string; apiKey: string; receber: boolean; intervaloSeg: number } | null;
   /**
+   * Minutos em que a Clarinha fica calada numa conversa depois que outra pessoa ou agente (ex.: o Muse ligado
+   * ao CRM, ou um atendente) respondeu por lá (CLARINHA_CEDER_MIN). 0 desliga.
+   */
+  cederMin: number;
+  /**
    * Piloto: números de clientes que recebem respostas REAIS mesmo com Dry Run ligado (CLARINHA_NUMEROS_LIBERADOS,
    * separados por vírgula). Todos os outros destinos, inclusive setores, continuam só em prévia.
    */
@@ -56,6 +61,7 @@ export function lerAmbiente(env: NodeJS.ProcessEnv = process.env): Ambiente {
           intervaloSeg: Math.max(10, Number(env.CRM_INTERVALO_SEG || 15)),
         }
       : null,
+    cederMin: Math.max(0, Number(env.CLARINHA_CEDER_MIN ?? 30) || 0),
     numerosLiberados: (env.CLARINHA_NUMEROS_LIBERADOS || '').split(',').map((x) => telefoneE164(x.trim())).filter((x): x is string => !!x),
     fusoEscritorio: env.CLARINHA_FUSO || 'America/Campo_Grande',
     numeroClarinha: env.CLARINHA_NUMERO || '+556796624570',
