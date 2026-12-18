@@ -43,6 +43,15 @@ export const M = {
   andDocumentoApresentado: () => 'Nossa equipe apresentou um documento no seu processo.',
   andAguardandoJuiz: () => 'Seu processo está aguardando a análise do juiz.',
   andAdministrativoEmAnalise: () => 'Seu pedido está em análise no órgão responsável.',
+  andDistribuido: () => 'Seu processo foi distribuído e está no começo da tramitação.',
+  andCitacao: () => 'A outra parte foi chamada para participar do processo (citação). Agora o processo segue para as próximas etapas.',
+  andPrazoDecorrido: () => 'Terminou um prazo do processo, e ele segue para a próxima etapa.',
+  andDespacho: () => 'O juiz deu um despacho para organizar o andamento do processo. Ele segue em andamento.',
+  andRemessa: () => 'Seu processo foi enviado para outra etapa ou setor do tribunal e segue em andamento.',
+  andMovimentacao: (dataTxt: string | null) =>
+    `Seu processo segue em andamento. ${dataTxt ? `A última movimentação foi registrada em ${dataTxt}.` : 'Houve movimentação recente no registro.'} Se quiser que a equipe explique em detalhes, é só me pedir.`,
+  andMovimentacaoExplicada: (dataTxt: string | null, frase: string) =>
+    `Seu processo teve movimentação${dataTxt ? ` em ${dataTxt}` : ''}: ${frase}. A equipe do escritório acompanha. Se quiser mais detalhes, é só me pedir.`,
   andSemNovidade: () =>
     'Consultei o registro e não encontrei uma movimentação nova desde a última atualização.',
   // Agenda (seção 6)

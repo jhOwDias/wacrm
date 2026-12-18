@@ -2,8 +2,9 @@ import { areaDoProcesso } from '../src/atendimento/identificacao.ts';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import './apoio.ts';
+import { M, validarMensagemCliente } from '../src/atendimento/modelos.ts';
 import { dataHoraNoFuso, setorPelasEtiquetas, compromissoParaEvento } from '../src/integracoes/sincronizacao.ts';
-import { classificarAtos, BLOQUEANTES } from '../src/atendimento/andamentos.ts';
+import { classificarAtos, BLOQUEANTES, explicarRegistroAstrea } from '../src/atendimento/andamentos.ts';
 import { documentosExigidos } from '../src/atendimento/documentos.ts';
 import { extrairIdentificador, detectarGatilhos, classificarIntencao, areaDoLead, respostaDePulo } from '../src/atendimento/classificador.ts';
 import { minimizarTexto } from '../src/atendimento/conversa.ts';
@@ -149,5 +150,29 @@ describe('Área do processo (equipe automática, sem perguntar ao cliente)', () 
     assert.equal(areaDoProcesso({ numero: '08257360320258120001', assunto: 'Auxílio-Acidente (Art. 86)' }), 'previdenciario_judicial');
     assert.equal(areaDoProcesso({ tipo: 'administrativo' }), 'previdenciario_administrativo');
     assert.equal(areaDoProcesso({ numero: null, classe: '' }), null);
+  });
+});
+
+describe('Registros do Astrea explicados ao cliente', () => {
+  it('tarefas comuns viram frase simples; resultado e valores ficam com a equipe', () => {
+    const casos: [string, boolean, RegExp | null][] = [
+      ['DECISÃO - SOBRESTAMENTO - Realizado.', false, /suspenso/],
+      ['CONTRARRAZÕES - Realizado', false, /resposta ao recurso/],
+      ['IMPUGNAÇÃO - Realizado', false, /impugnação/],
+      ['2° GRAU - TJ - Realizado', false, /segunda instância/],
+      ['DECISÃO INTERLOCUTÓRIA - Realizado', false, /não é a decisão final/],
+      ['Publicação Processo: 0825736-03.2025.8.12.0001 Órgão: Coordenadoria', false, /publicação oficial/],
+      ['SENTENÇA - PROCEDENTE - Realizado', true, null],
+      ['ACÓRDÃO - Realizado', true, null],
+      ['ALVARÁ - Realizado', true, null],
+    ];
+    for (const [t, bloq, re] of casos) {
+      const e = explicarRegistroAstrea(t);
+      assert.ok(e, t);
+      assert.equal(e!.bloquear, bloq, t);
+      if (re) assert.match(e!.frase ?? '', re, t);
+      if (e!.frase) assert.deepEqual(validarMensagemCliente(M.andMovimentacaoExplicada('24/08/2026', e!.frase)).motivos, [], t);
+    }
+    assert.equal(explicarRegistroAstrea('Juntada de petição da parte autora.'), null);
   });
 });

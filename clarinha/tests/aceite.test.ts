@@ -232,6 +232,15 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     assert.ok(p.setor_id || p.rota_chave === 'trabalhista', JSON.stringify(p));
     await db.query(`UPDATE processos SET automacao_suspensa=false WHERE id=$1`, [pid]);
   });
+  it('registro do Astrea (tarefa "SOBRESTAMENTO - Realizado"): passa o andamento em linguagem simples', async () => {
+    const pid = (await db.query(`SELECT id FROM processos WHERE numero='00077775520255240004'`)).rows[0].id;
+    await db.query(`UPDATE processos SET automacao_suspensa=false, atualizado_fonte=now() WHERE id=$1`, [pid]);
+    await db.query(`INSERT INTO andamentos (processo_id, origem_id, fonte_registro, texto, categorias, data_publicacao) VALUES ($1,'t:sobrest','t:sobrest','DECISÃO - SOBRESTAMENTO - Realizado.','{outro}','2099-08-24')`, [pid]);
+    const r = await falarCrm('+5567900000079', null, 'Oi, quero saber sobre meu processo', 'Lúcia Rocha Campos', '0007777-55.2025.5.24.0004');
+    assert.equal(r[2].estado, 'confirmado');
+    assert.match(todas(r), /Seu processo teve movimentação em 24\/08\/2099: o processo está suspenso/);
+    await db.query(`DELETE FROM andamentos WHERE origem_id='t:sobrest'`);
+  });
   it('reavaliação de encerramento: "Verificar arquivamento" no último andamento libera; extinção mantém', async () => {
     const pid = (await db.query(`SELECT id FROM processos WHERE numero='00077775520255240004'`)).rows[0].id;
     const add = (txt: string, d: string) => db.query(`INSERT INTO andamentos (processo_id, origem_id, fonte_registro, texto, categorias, data_publicacao) VALUES ($1,$2,$2,$3,'{}',$4)`, [pid, `t:${Math.random()}`, txt, d]);
