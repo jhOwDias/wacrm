@@ -16,6 +16,7 @@ import { processarEvento } from '../atendimento/agenda.ts';
 import { classificarAtos } from '../atendimento/andamentos.ts';
 import { tratarDocumentosDoAndamento } from '../atendimento/documentos.ts';
 import { destinoInternoValido } from '../atendimento/roteamento.ts';
+import { ultimaSupervisao } from '../supervisor.ts';
 
 const DIR_PAINEL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'painel');
 const FRASE_AUTORIZACAO = 'AUTORIZADO PELO ESCRITORIO';
@@ -109,6 +110,7 @@ r('GET', '/api/visao', async (ctx) => {
       tipo: sync.tipo, etapa: sync.etapa, status: sync.status, paginas: sync.paginas, contagens: sync.contagens,
       ultima_atividade: sync.ultima_atividade, erro: sync.erro_sanitizado, ultima_concluida: ultimaOk?.concluido ?? null,
     },
+    supervisor: (await ultimaSupervisao(db)) ?? { ultima_execucao: null, achados: [] },
   };
 });
 

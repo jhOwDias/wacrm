@@ -13,8 +13,10 @@ import { cadastrarDestinos } from './integracoes/ficticio.ts';
 import { ClienteAstrea, CofreTokens } from './integracoes/astrea.ts';
 import { sincronizar } from './integracoes/sincronizacao.ts';
 import { aplicarRetencao } from './nucleo/retencao.ts';
+import { supervisionar } from './supervisor.ts';
 
 const amb = lerAmbiente();
+const inicioProcesso = new Date();
 const db = criarPool(amb.databaseUrl);
 
 await migrar(db);
@@ -89,6 +91,16 @@ setInterval(reter, 24 * 3600_000).unref();
 
 // Sincronização incremental periódica (só com Astrea autorizado). Prioriza novidades e agenda.
 setInterval(() => { executarSync('incremental').catch(() => {}); }, Number(process.env.CLARINHA_SYNC_MIN || 15) * 60_000).unref();
+
+// Supervisor: confere a saúde de tudo e levanta alertas (com dedupe). Nunca envia mensagens.
+const supervisorMin = Math.max(1, Number(process.env.CLARINHA_SUPERVISOR_MIN || 15));
+setInterval(async () => {
+  try {
+    const op = await lerOperacao(db);
+    const achados = await supervisionar(db, amb, op, new Date(), { syncMin: Number(process.env.CLARINHA_SYNC_MIN || 15), inicioProcesso });
+    if (achados.length) console.warn(`[supervisor] ${achados.length} achado(s): ${achados.map((a) => a.chave).join(', ')}`);
+  } catch (e) { console.error('[supervisor]', sanitizarErro(e)); }
+}, supervisorMin * 60_000).unref();
 
 const parar = async () => { servidor.close(); await db.end().catch(() => {}); process.exit(0); };
 process.on('SIGTERM', parar);

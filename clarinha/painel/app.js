@@ -92,6 +92,8 @@ TELAS.visao = async (v) => {
       cart(k.protocolos_abertos, 'protocolos aguardando o setor'), cart(k.pendencias_altas, 'pendências prioritárias'),
       cart(k.pendencias, 'pendências abertas'), cart(k.alertas, 'alertas abertos'), cart(k.falhas_envio, 'falhas de envio'),
       cart(k.previas, 'prévias geradas em Dry Run'), cart(k.processos, 'processos na base'), cart(k.clientes, 'clientes na base')),
+    h('h3', {}, 'Supervisor'),
+    cartaoSupervisor(v.supervisor),
     h('h3', {}, 'Sincronização'),
     s ? h('div', { class: 'cartao' },
       h('div', {}, `Última execução: ${s.tipo}, ${s.status}, etapa "${s.etapa}", ${s.paginas} página(s) concluída(s). Última atividade ${dt(s.ultima_atividade)}.`),
@@ -104,6 +106,14 @@ TELAS.visao = async (v) => {
       'Um computador desligado, suspenso ou sem internet não garante aviso no mesmo dia: atrasos aparecem como alerta quando o serviço volta.'),
   ];
 };
+
+function cartaoSupervisor(sup) {
+  if (!sup || !sup.ultima_execucao) return h('div', { class: 'aviso' }, 'O supervisor ainda não rodou desde a instalação.');
+  const quando = `Última verificação: ${dt(sup.ultima_execucao)}.`;
+  if (!sup.achados.length) return h('div', { class: 'cartao' }, chip('Tudo certo', 'ok'), ' ', quando);
+  return h('div', { class: 'cartao' }, h('div', {}, quando),
+    h('ul', {}, sup.achados.map((a) => h('li', {}, chip(a.gravidade === 'critico' ? 'Crítico' : 'Atenção', a.gravidade === 'critico' ? 'ruim' : 'pend'), ' ', a.texto))));
+}
 
 TELAS.controles = async (v) => {
   const op = v.operacao;

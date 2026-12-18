@@ -53,6 +53,8 @@ services:
       CLARINHA_NUMERO_TESTE: ${CLARINHA_NUMERO_TESTE:-}
       # Piloto: clientes que recebem respostas REAIS mesmo com Dry Run ligado (vírgulas). Vazio = ninguém.
       CLARINHA_NUMEROS_LIBERADOS: ${CLARINHA_NUMEROS_LIBERADOS:-}
+      # Supervisor: a cada quantos minutos confere a saúde da Clarinha e levanta alertas.
+      CLARINHA_SUPERVISOR_MIN: ${CLARINHA_SUPERVISOR_MIN:-15}
       ASTREA_CLIENT_ID: ${ASTREA_CLIENT_ID:-}
       ASTREA_CLIENT_SECRET: ${ASTREA_CLIENT_SECRET:-}
     ports:

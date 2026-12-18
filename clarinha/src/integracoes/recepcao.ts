@@ -101,6 +101,11 @@ export class ReceptorCrm {
         );
       }
       await this.db.query(`UPDATE alertas SET resolvido_em=now() WHERE tipo='crm_recepcao_falhou' AND resolvido_em IS NULL`);
+      // Marca do último ciclo bem-sucedido: o supervisor avisa se ela envelhecer.
+      await this.db.query(
+        `INSERT INTO config (chave, valor, atualizado) VALUES ('crm_ultimo_ciclo_ok', to_jsonb(now()), now())
+         ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, atualizado=now()`,
+      );
       return { conversas: conversas.length, mensagens: n, resultados };
     } catch (e) {
       this.canalId = null;
