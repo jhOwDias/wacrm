@@ -1,0 +1,52 @@
+name: Clarinha
+
+# Projeto independente em clarinha/: testes de aceite offline e build do launcher Windows.
+on:
+  pull_request:
+    paths: ['clarinha/**', '.github/workflows/clarinha.yml']
+  push:
+    branches: [main]
+    paths: ['clarinha/**', '.github/workflows/clarinha.yml']
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clarinha
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: clarinha_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+        env:
+          CLARINHA_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/clarinha_test
+
+  launcher:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: Compilar Clarinha.exe
+        working-directory: clarinha/launcher
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../dist/Clarinha.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clarinha-windows
+          path: clarinha/dist/Clarinha.exe

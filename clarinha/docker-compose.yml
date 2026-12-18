@@ -1,0 +1,75 @@
+# Clarinha: projeto Compose PRÓPRIO ("clarinha"), com banco, volumes e redes novos.
+# Não toca na instalação anterior. Só o backend é publicado, e só em 127.0.0.1.
+name: clarinha
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: clarinha
+      POSTGRES_USER: clarinha
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env (o launcher gera)}
+    volumes:
+      - clarinha_pgdata:/var/lib/postgresql/data
+    networks: [interna]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clarinha -d clarinha"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [interna]
+
+  app:
+    build: .
+    image: clarinha-app:local
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+    environment:
+      DATABASE_URL: postgres://clarinha:${POSTGRES_PASSWORD}@db:5432/clarinha
+      REDIS_URL: redis://redis:6379/0
+      CLARINHA_HOST: 0.0.0.0
+      CLARINHA_PORTA_INTERNA: "3000"
+      CLARINHA_PORTA: ${CLARINHA_PORTA:-3000}
+      CLARINHA_URL_PUBLICA: http://localhost:${CLARINHA_PORTA:-3000}
+      CLARINHA_PIMENTA_CPF: ${CLARINHA_PIMENTA_CPF:?Defina CLARINHA_PIMENTA_CPF no .env (o launcher gera)}
+      CLARINHA_PERMITIR_ENVIO_REAL: ${CLARINHA_PERMITIR_ENVIO_REAL:-nao}
+      CLARINHA_TRANSPORTE: ${CLARINHA_TRANSPORTE:-ficticio}
+      CLARINHA_NUMERO: ${CLARINHA_NUMERO:-+556796624570}
+      CLARINHA_FUSO: ${CLARINHA_FUSO:-America/Campo_Grande}
+      CLARINHA_DIR_DADOS: /dados
+      CRM_URL: ${CRM_URL:-}
+      CRM_API_KEY: ${CRM_API_KEY:-}
+      CRM_RECEBER: ${CRM_RECEBER:-nao}
+      CRM_INTERVALO_SEG: ${CRM_INTERVALO_SEG:-15}
+      CLARINHA_CEDER_MIN: ${CLARINHA_CEDER_MIN:-30}
+      CLARINHA_PAPEL: ${CLARINHA_PAPEL:-apresentar}
+      # Único número aceito por "node src/cli.ts testar-envio". Vazio = teste de envio desligado.
+      CLARINHA_NUMERO_TESTE: ${CLARINHA_NUMERO_TESTE:-}
+      # Piloto: clientes que recebem respostas REAIS mesmo com Dry Run ligado (vírgulas). Vazio = ninguém.
+      CLARINHA_NUMEROS_LIBERADOS: ${CLARINHA_NUMEROS_LIBERADOS:-}
+      # Supervisor: a cada quantos minutos confere a saúde da Clarinha e levanta alertas.
+      CLARINHA_SUPERVISOR_MIN: ${CLARINHA_SUPERVISOR_MIN:-15}
+      ASTREA_CLIENT_ID: ${ASTREA_CLIENT_ID:-}
+      ASTREA_CLIENT_SECRET: ${ASTREA_CLIENT_SECRET:-}
+    ports:
+      - "127.0.0.1:${CLARINHA_PORTA:-3000}:3000"
+    volumes:
+      - clarinha_dados:/dados
+    networks: [interna, saida]
+
+networks:
+  interna:
+    internal: true
+  saida: {}
+
+volumes:
+  clarinha_pgdata:
+  clarinha_dados:

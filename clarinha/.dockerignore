@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules
+backups
+dist
+tests
+launcher
+docs
+*.md
+*.log
