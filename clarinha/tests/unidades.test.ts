@@ -184,3 +184,14 @@ describe('Intenção de andamento', () => {
       assert.equal(classificarIntencao(t), 'andamento', t);
   });
 });
+
+describe('Fase do processo para o cliente (sem resultado nem valores)', () => {
+  it('explica a fase pelo título do registro', async () => {
+    const { faseDoRegistro } = await import('../src/atendimento/andamentos.ts');
+    assert.match(faseDoRegistro('SENTENÇA - EXTINÇÃO - Realizado.', '10/06/2026')!, /encerrado pelo juiz \(extinção do processo\), conforme registro de 10\/06\/2026/);
+    assert.match(faseDoRegistro('ALVARÁ - Realizado', null)!, /fase de pagamento/);
+    assert.match(faseDoRegistro('ACÓRDÃO - Realizado', null)!, /julgou o recurso/);
+    assert.equal(faseDoRegistro('CONTRARRAZÕES - Realizado', null), null);
+    assert.deepEqual(validarMensagemCliente(faseDoRegistro('SENTENÇA - EXTINÇÃO - Realizado.', '10/06/2026')!).motivos, []);
+  });
+});

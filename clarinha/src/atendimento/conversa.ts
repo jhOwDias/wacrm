@@ -672,7 +672,7 @@ class Contexto {
           return this.responder(d.texto, 'resposta_merito');
         }
         if (d.tipo === 'agenda') return this.agenda();
-        return this.encaminhar(d.motivo, this.verificacaoTexto(), d.proximoPasso, `andamento:${this.processoId}`);
+        return this.encaminhar(d.motivo, this.verificacaoTexto(), d.proximoPasso, `andamento:${this.processoId}`, d.fase ? { textoAntes: d.fase } : {});
       }
       case 'agenda':
         return this.agenda();

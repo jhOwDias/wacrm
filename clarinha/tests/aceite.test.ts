@@ -228,6 +228,12 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     const txt = todas(r);
     assert.match(txt, /cadastro confirmado/);
     assert.doesNotMatch(txt, /conferir o cadastro/);
+    await db.query(`INSERT INTO andamentos (processo_id, origem_id, fonte_registro, texto, categorias, data_publicacao) VALUES ($1,'t:ext','t:ext','SENTENÇA - EXTINÇÃO - Realizado.','{sensivel,encerramento}','2099-06-10')`, [pid]);
+    await reiniciarConversa('+5567900000078');
+    await db.query(`UPDATE protocolos SET estado='resolvido' WHERE telefone_e164='+5567900000078'`).catch(() => {});
+    const r2 = await falarCrm('+5567900000078', null, 'Oi, quero saber sobre meu processo', 'Lúcia Rocha Campos', '0007777-55.2025.5.24.0004');
+    assert.match(todas(r2), /encerrado pelo juiz \(extinção do processo\), conforme registro de 10\/06\/2099/);
+    await db.query(`DELETE FROM andamentos WHERE origem_id='t:ext'`);
     const p = (await db.query(`SELECT rota_chave, setor_id FROM protocolos WHERE telefone_e164='+5567900000078'`)).rows[0];
     assert.ok(p.setor_id || p.rota_chave === 'trabalhista', JSON.stringify(p));
     await db.query(`UPDATE processos SET automacao_suspensa=false WHERE id=$1`, [pid]);
@@ -450,8 +456,10 @@ describe('Valor, sentença, encerramento ou cliente confuso', () => {
   });
   it('processo encerrado/arquivado: revisão humana', async () => {
     const rs = await falar(db, amb, TEL.roberto, 'Tenho processo', '862.883.667-57', 'Roberto Nunes Prado', 'andamento?');
-    assert.match(rs.at(-1)!.respostas.join(' '), /Vou encaminhar/);
-    assert.doesNotMatch(rs.at(-1)!.respostas.join(' '), /arquiv|encerr/i);
+    const txt = rs.at(-1)!.respostas.join(' ');
+    assert.match(txt, /Vou encaminhar/);
+    // Decisão do escritório (18/12/2026): informa a fase, nunca valores nem o teor da decisão.
+    assert.doesNotMatch(txt, /R\$|valor|procedente|deferi/i);
   });
   it('pedido de PIX ou senha: encaminha imediatamente', async () => {
     const rs = await falar(db, amb, '+5567900000056', 'Me pediram um PIX para liberar meu processo, é de vocês?');

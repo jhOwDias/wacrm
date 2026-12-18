@@ -61,7 +61,7 @@ export const BLOQUEANTES = new Set<Categoria>(['sensivel', 'encerramento', 'emen
 export type Decisao =
   | { tipo: 'responder'; texto: string; andamentoId?: string; fonte?: string }
   | { tipo: 'agenda' }
-  | { tipo: 'encaminhar'; motivo: string; proximoPasso: string; prioridade?: 'alta' };
+  | { tipo: 'encaminhar'; motivo: string; proximoPasso: string; prioridade?: 'alta'; fase?: string };
 
 export async function decidirAndamento(c: Executor, op: Operacao, processoId: string, ultimoInformado: string | null): Promise<Decisao> {
   const p = (await c.query('SELECT * FROM processos WHERE id=$1', [processoId])).rows[0];
@@ -72,6 +72,7 @@ export async function decidirAndamento(c: Executor, op: Operacao, processoId: st
       motivo: 'Processo com encerramento, arquivamento ou automação suspensa: revisão humana.',
       proximoPasso: 'Revisar o caso e falar com o cliente pelo WhatsApp do setor.',
       prioridade: 'alta',
+      fase: await faseDoProcesso(c, processoId) ?? undefined,
     };
   }
   const ultimaSync = (await c.query(
@@ -104,7 +105,8 @@ export async function decidirAndamento(c: Executor, op: Operacao, processoId: st
   const cats = new Set(atos.flatMap((a) => a.categorias));
   const dataTxt = ult.data_publicacao ? dataBr(ult.data_publicacao) : null;
   const r = (texto: string) => ({ tipo: 'responder' as const, texto, andamentoId: principal.id, fonte: ult.fonte_registro });
-  const revisao = (motivo: string): Decisao => ({ tipo: 'encaminhar', motivo, proximoPasso: 'Explicar o andamento ao cliente pelo WhatsApp do setor.', prioridade: 'alta' });
+  const fase = faseDoRegistro(principal.texto, dataTxt) ?? undefined;
+  const revisao = (motivo: string): Decisao => ({ tipo: 'encaminhar', motivo, proximoPasso: 'Explicar o andamento ao cliente pelo WhatsApp do setor.', prioridade: 'alta', fase });
   // Algo que o cliente precisa fazer, encerramento ou mudança de data: sempre com a equipe.
   for (const b of ['encerramento', 'emenda', 'cancelamento_reagendamento'] as Categoria[]) if (cats.has(b)) return revisao('Andamento com assunto que exige revisão humana.');
   if (cats.has('pedido_documento')) return { tipo: 'encaminhar', motivo: 'Andamento com pedido de documento em análise.', proximoPasso: 'Conferir o pedido de documento.' };
@@ -124,6 +126,39 @@ export async function decidirAndamento(c: Executor, op: Operacao, processoId: st
   if (cats.has('remessa')) return r(M.andRemessa());
   // Movimentação comum sem explicação específica: informa a data, sem interpretar, e oferece a equipe.
   return r(M.andMovimentacao(dataTxt));
+}
+
+/** Fase em linguagem simples, sem resultado, valores nem fundamentação: o cliente sabe onde o processo está. */
+const FASES: [RegExp, string][] = [
+  [/extin/i, 'o processo foi encerrado pelo juiz (extinção do processo)'],
+  [/desist/i, 'houve desistência e o processo foi encerrado'],
+  [/arquiv/i, 'o processo foi arquivado'],
+  [/acordo|homolog/i, 'houve um entendimento entre as partes, e o juiz analisou esse entendimento'],
+  [/alvar|\brpv\b|precat|pagamento|levantamento/i, 'o processo está na fase de pagamento'],
+  [/c[aá]lculo|liquida/i, 'o processo está na fase de cálculos'],
+  [/tr[aâ]nsito em julgado/i, 'a decisão do processo ficou definitiva (trânsito em julgado)'],
+  [/ac[oó]rd[aã]o/i, 'o tribunal julgou o recurso (acórdão)'],
+  [/senten/i, 'o juiz deu a decisão final do processo em primeira instância'],
+  [/implanta|concess|deferi|indeferi/i, 'houve uma decisão sobre o benefício'],
+];
+
+export function faseDoRegistro(texto: string, dataTxt: string | null): string | null {
+  const t = (texto ?? '').trim();
+  const titulo = (t.match(/^(.{3,120}?)\s+-\s+(realizad[oa]|pendente|cumprid[oa]|conclu[ií]d[oa])\b/i)?.[1] ?? t.slice(0, 120));
+  for (const [re, frase] of FASES) if (re.test(titulo)) return M.faseProcesso(frase, dataTxt);
+  return null;
+}
+
+/** Fase pelo registro mais recente que a explique (encerramento, sentença, pagamento...). */
+async function faseDoProcesso(c: Executor, processoId: string): Promise<string | null> {
+  const rs = (await c.query(
+    `SELECT texto, data_publicacao FROM andamentos WHERE processo_id=$1 ORDER BY data_publicacao DESC NULLS LAST, detectado_em DESC LIMIT 15`, [processoId],
+  )).rows as { texto: string; data_publicacao: Date | string | null }[];
+  for (const a of rs) {
+    const f = faseDoRegistro(a.texto, a.data_publicacao ? dataBr(a.data_publicacao) : null);
+    if (f) return f;
+  }
+  return null;
 }
 
 /** Títulos que trazem resultado, valores ou decisão final: a Clarinha não comenta. */
