@@ -21,6 +21,8 @@ const db = criarPool(amb.databaseUrl);
 
 await migrar(db);
 await aplicarRegrasDeInicio(db); // Dry Run ligado em TODO reinício
+// Sincronização que estava rodando quando o serviço parou não continua sozinha: fica marcada como interrompida.
+await db.query(`UPDATE sincronizacoes SET status='interrompida' WHERE status='executando'`);
 if (!(await db.query('SELECT 1 FROM setores LIMIT 1')).rowCount) await cadastrarDestinos(db, amb);
 
 // Sistema ficou desligado? Avisa a equipe do atraso; nada vencido é enviado automaticamente.
