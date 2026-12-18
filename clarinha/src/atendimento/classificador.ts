@@ -109,3 +109,22 @@ export function equipeInformada(texto: string): string | null {
   if (/\bnao sei|nao lembro|nenhum/.test(t)) return 'triagem';
   return null;
 }
+
+/**
+ * Área provável do assunto de quem quer contratar (só para o resumo interno do Comercial).
+ * Não é orientação jurídica nem decide destino: o interessado sempre vai ao Comercial.
+ */
+export function areaDoLead(texto: string): string | null {
+  const t = sem(texto);
+  if (/\bacidente (de|do|no) trabalho|\bacidentad|auxilio[ -]?acidente|doenca ocupacional|\bcat\b/.test(t)) return 'Acidente de trabalho';
+  if (/\binss\b|aposentad|\bbpc\b|\bloas\b|beneficio|auxilio|previdenci|pensao por morte|salario[ -]?maternidade|incapacidade/.test(t)) return 'Previdenciário (INSS, aposentadoria, BPC)';
+  if (/trabalh|demiti|demissao|rescisao|carteira assinada|hora[s]? extra|\bfgts\b|patrao|insalubr|verbas|justa causa/.test(t)) return 'Trabalhista';
+  if (/\bcivel\b|\bcivil\b|consumidor|familia|divorcio|pensao alimenticia|\bguarda\b|contrato|danos? mora|\bbanco\b|emprestimo|inventario|heranca|imovel|aluguel|despejo|usucapiao|cobranca indevida/.test(t)) return 'Cível';
+  return null;
+}
+
+/** Resposta que só pula a pergunta ("pular", "prefiro não dizer", "não sei"). */
+export function respostaDePulo(texto: string): boolean {
+  const t = sem(texto);
+  return /^(pular|pula|pode pular|passo|prefiro nao( (dizer|informar|falar))?|nao quero (dizer|informar|falar)|nao (vou|posso) (dizer|informar|falar)|nao sei|sei la|nenhuma?|depois)$/.test(t);
+}

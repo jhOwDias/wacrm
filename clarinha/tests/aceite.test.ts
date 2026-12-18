@@ -77,16 +77,89 @@ describe('Apresentação', () => {
 
 describe('Cliente novo', () => {
   before(novo);
+  const protocoloDe = async (tel: string) => (await db.query(`SELECT * FROM protocolos WHERE telefone_e164=$1`, [tel])).rows;
   it('vai ao Comercial sem consulta de processo nem pedido de CPF', async () => {
-    const rs = await falar(db, amb, '+5567900000051', 'Olá, gostaria de contratar o escritório para uma ação');
+    const tel = '+5567900000051';
+    const rs = await falar(db, amb, tel, 'Olá, gostaria de contratar o escritório para uma ação', 'Marina Alves Pereira', 'Fui demitida e não pagaram minhas verbas', 'Campo Grande');
+    assert.deepEqual(rs.map((r) => r.respostas), [
+      [M.leadPedirNome()], [M.leadPedirAssunto('Marina')], [M.leadPedirCidade()],
+      [M.encaminhadoSetor('Comercial', NUM_SETOR.comercial)],
+    ]);
+    assert.deepEqual(rs.map((r) => r.estado), ['lead_nome', 'lead_assunto', 'lead_cidade', 'encaminhado']);
     assert.match(todas(rs), /Comercial/);
     assert.doesNotMatch(todas(rs), /CPF|processo/i);
-    const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164='+5567900000051'`)).rows[0];
+    for (const t of rs.flatMap((r) => r.respostas)) assert.ok(validarMensagemCliente(t).ok, t);
+    const [p] = await protocoloDe(tel);
     assert.equal(p.setor_id, 'comercial');
+    assert.equal(p.rota_chave, 'comercial');
+    assert.equal(p.motivo, 'Interessado em contratar o escritório (novo atendimento).');
+    assert.equal(p.cliente_id, null);
+    assert.equal(p.processo_id, null);
     const msgs = await fila(db, 'protocolo_id=$1', [p.id]);
     assert.deepEqual(msgs.map((m) => m.destinatario_tipo).sort(), ['cliente', 'setor']);
     assert.equal(msgs.find((m) => m.destinatario_tipo === 'setor').destinatario_e164, NUM_SETOR.comercial);
     assert.ok(msgs.every((m) => m.modo === 'dry_run' && m.status === 'previa'));
+  });
+  it('resumo do protocolo para o Comercial traz nome, área, cidade e relato curto', async () => {
+    const tel = '+5567900000052';
+    const longo = 'Sofri acidente de trabalho na obra e fiquei afastado. ' + 'Ainda sinto dores no braço. '.repeat(20);
+    await falar(db, amb, tel, 'Quero contratar um advogado', 'Paulo Henrique Souza', longo, 'Moro em Dourados');
+    const [p] = await protocoloDe(tel);
+    assert.match(p.nome_exibicao, /^Paulo Henrique Souza \(informado pelo interessado/);
+    assert.match(p.proximo_passo, /Nome informado: Paulo Henrique Souza\./);
+    assert.match(p.proximo_passo, /Área provável: Acidente de trabalho\./);
+    assert.match(p.proximo_passo, /Cidade: Dourados\./);
+    assert.match(p.proximo_passo, /Relato: "Sofri acidente de trabalho na obra/);
+    assert.ok(p.proximo_passo.length < 500, 'relato minimizado');
+    const setor = (await fila(db, `protocolo_id=$1 AND destinatario_tipo='setor'`, [p.id]))[0];
+    assert.match(setor.texto, /Cliente — Paulo Henrique Souza/);
+    assert.match(setor.texto, /Motivo — Interessado em contratar o escritório \(novo atendimento\)\./);
+    assert.match(setor.texto, /Próximo passo — .*Área provável: Acidente de trabalho.*Cidade: Dourados/);
+  });
+  it('assunto contado já na primeira mensagem: não pergunta de novo', async () => {
+    const tel = '+5567900000053';
+    const rs = await falar(db, amb, tel, 'Quero entrar com pedido de aposentadoria no INSS, preciso de um advogado', 'Lúcia Ferreira Lima', 'pular');
+    assert.deepEqual(rs.map((r) => r.estado), ['lead_nome', 'lead_cidade', 'encaminhado']);
+    const [p] = await protocoloDe(tel);
+    assert.match(p.proximo_passo, /Área provável: Previdenciário/);
+    assert.match(p.proximo_passo, /Cidade: não informada\./);
+    assert.match(p.proximo_passo, /Relato: "Quero entrar com pedido de aposentadoria/);
+  });
+  it('interessado que pula as perguntas vai ao Comercial com o que tiver', async () => {
+    const tel = '+5567900000054';
+    const rs = await falar(db, amb, tel, 'Ainda não sou cliente, quero contratar', 'prefiro não dizer', 'pular');
+    assert.deepEqual(rs.map((r) => r.estado), ['lead_nome', 'lead_assunto', 'encaminhado']);
+    assert.equal(rs[1].respostas[0], M.leadPedirAssunto());
+    assert.equal(rs[2].respostas[0], M.encaminhadoSetor('Comercial', NUM_SETOR.comercial));
+    assert.doesNotMatch(todas(rs), /CPF|processo/i);
+    const [p] = await protocoloDe(tel);
+    assert.equal(p.setor_id, 'comercial');
+    assert.match(p.proximo_passo, /Nome informado: não informado\. Área provável: não identificada\. Cidade: não informada\. Relato: não informado\./);
+  });
+  it('duas respostas sem utilidade: vai ao Comercial sem insistir', async () => {
+    const tel = '+5567900000055';
+    const rs = await falar(db, amb, tel, 'Gostaria de um novo atendimento', '???', 'ok');
+    assert.equal(rs[1].respostas[0], M.leadNomeNaoEntendido());
+    assert.equal(rs[2].estado, 'encaminhado');
+    assert.equal((await protocoloDe(tel))[0].setor_id, 'comercial');
+  });
+  it('número do processo no meio da triagem: segue como cliente', async () => {
+    const tel = '+5567900000056';
+    const rs = await falar(db, amb, tel, 'Quero contratar o escritório', 'Marina Alves Pereira', 'na verdade já tenho o processo 0001234-56.2025.5.24.0001');
+    assert.equal(rs[1].estado, 'lead_assunto');
+    assert.notEqual(rs[2].estado, 'lead_cidade');
+    assert.ok(['verificando', 'aguardando_equipe'].includes(rs[2].estado!), rs[2].estado);
+    assert.ok(!(await protocoloDe(tel)).some((p) => p.assunto_chave === 'comercial'));
+  });
+  it('pergunta de valores na triagem vai ao Comercial, sem resposta sobre valores', async () => {
+    const tel = '+5567900000057';
+    const rs = await falar(db, amb, tel, 'Quero contratar', 'Roberta Dias Nunes', 'Acidente de trabalho, quanto vou receber?');
+    assert.equal(rs[2].estado, 'encaminhado');
+    assert.equal(rs[2].respostas[0], M.encaminhadoSetor('Comercial', NUM_SETOR.comercial));
+    const [p] = await protocoloDe(tel);
+    assert.equal(p.setor_id, 'comercial');
+    assert.match(p.motivo, /^Interessado em contratar o escritório \(novo atendimento\)\. Pergunta sobre resultado/);
+    assert.match(p.proximo_passo, /Nome informado: Roberta Dias Nunes\. Área provável: Acidente de trabalho\./);
   });
 });
 
@@ -483,9 +556,11 @@ describe('Falha em uma das duas mensagens', () => {
   before(novo);
   it('retenta só a pendente e alerta sem duplicar a outra', async () => {
     const ambReal = ambienteTeste({ CLARINHA_PERMITIR_ENVIO_REAL: 'sim' });
+    // Triagem do interessado ainda em Dry Run; só a última resposta (o encaminhamento ao Comercial) vai à saída real.
+    await falar(db, amb, '+5567900000057', 'Quero contratar o escritório', 'Ana Paula Lima', 'Problema com o INSS');
     await gravarOperacao(db, 'dry_run', false);
     await gravarOperacao(db, 'autonomo', true);
-    await falar(db, ambReal, '+5567900000057', 'Quero contratar o escritório');
+    await falar(db, ambReal, '+5567900000057', 'Campo Grande');
     const t = new TransporteFicticio();
     t.falharPara.add(NUM_SETOR.comercial);
     const r1 = await despacharFila(db, ambReal, t);
@@ -503,9 +578,11 @@ describe('Falha em uma das duas mensagens', () => {
   });
   it('tentativas esgotadas geram alerta crítico', async () => {
     const ambReal = ambienteTeste({ CLARINHA_PERMITIR_ENVIO_REAL: 'sim' });
+    // Triagem do interessado ainda em Dry Run; só a última resposta (o encaminhamento ao Comercial) vai à saída real.
+    await falar(db, amb, '+5567900000058', 'Quero um orçamento', 'Ana Paula Lima', 'Problema com o INSS');
     await gravarOperacao(db, 'dry_run', false);
     await gravarOperacao(db, 'autonomo', true);
-    await falar(db, ambReal, '+5567900000058', 'Quero um orçamento');
+    await falar(db, ambReal, '+5567900000058', 'Campo Grande');
     const t = new TransporteFicticio();
     t.falharPara.add(NUM_SETOR.comercial);
     for (let i = 0; i < 3; i++) { await despacharFila(db, ambReal, t); await db.query(`UPDATE fila_saida SET proxima_tentativa=now() WHERE status='falha'`); }

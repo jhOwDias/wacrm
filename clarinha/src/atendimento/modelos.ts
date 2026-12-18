@@ -26,6 +26,15 @@ export const M = {
     'Registrei seu pedido para a equipe identificar quem acompanha o atendimento. Vamos precisar conferir o cadastro antes de passar informações.',
   cadastroNaoLocalizado: () =>
     'Não localizei seu cadastro com essa informação. Vou pedir para a equipe conferir.',
+  // Novo atendimento (interessado em contratar): triagem curta antes do Comercial. Nunca pede CPF nem número do processo.
+  leadPedirNome: () =>
+    'Que bom que você nos procurou! Vou anotar algumas informações para a nossa equipe. Qual é o seu nome completo?',
+  leadNomeNaoEntendido: () => 'Não consegui entender. Você pode me enviar seu nome completo?',
+  leadPedirNomeDepois: () => 'Anotei o assunto. E qual é o seu nome completo?',
+  leadPedirAssunto: (primeiroNome?: string) =>
+    `Obrigada${primeiroNome ? `, ${primeiroNome}` : ''}. Em poucas palavras, sobre o que é o assunto? Por exemplo: acidente de trabalho, INSS, aposentadoria, BPC, trabalhista ou cível.`,
+  leadAssuntoNaoEntendido: () => 'Não consegui entender. Você pode me contar, em poucas palavras, sobre o que é o assunto?',
+  leadPedirCidade: () => 'Entendi. Em qual cidade você mora? Se preferir não informar, é só responder "pular".',
   acrescentadoAoProtocolo: () =>
     'Recebi sua mensagem e acrescentei ao seu pedido de retorno. A equipe vai continuar o atendimento pelo WhatsApp do setor.',
   // Andamentos (seção 5)

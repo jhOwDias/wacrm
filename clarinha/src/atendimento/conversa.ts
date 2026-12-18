@@ -3,11 +3,11 @@ import type { Db } from '../nucleo/db.ts';
 import { transacao } from '../nucleo/db.ts';
 import { lerOperacao, type Ambiente, type Operacao } from '../nucleo/config.ts';
 import { alertar, auditar } from '../nucleo/registro.ts';
-import { apenasDigitos, cpfValido, numeroCnj, telefoneE164 } from '../nucleo/texto.ts';
-import { M } from './modelos.ts';
+import { apenasDigitos, cpfValido, normalizarNome, numeroCnj, telefoneE164 } from '../nucleo/texto.ts';
+import { M, validarMensagemCliente } from './modelos.ts';
 import { enfileirar } from './fila.ts';
 import { encaminhar, type PedidoEncaminhamento } from './encaminhamento.ts';
-import { classificarIntencao, detectarGatilhos, equipeInformada, extrairIdentificador, extrairNome, type GatilhoHumano } from './classificador.ts';
+import { areaDoLead, classificarIntencao, detectarGatilhos, equipeInformada, extrairIdentificador, extrairNome, respostaDePulo, type GatilhoHumano } from './classificador.ts';
 import { buscar, conferirCpf, conferirResposta, processoDoCliente, proximaVerificacao, rotaDoCaso, salvarVinculoCrm, telefoneConfere } from './identificacao.ts';
 import { decidirAndamento } from './andamentos.ts';
 import { liberarAvisosPendentes, registrarConfirmacaoRecebimento, respostaAgenda } from './agenda.ts';
@@ -58,7 +58,24 @@ interface Dados {
   perguntouEquipe?: boolean;
   ultimoInformado?: Record<string, string>;
   avisouAcrescimo?: string;
+  /** Triagem de quem quer contratar (estados lead_nome, lead_assunto, lead_cidade). Só texto já minimizado. */
+  lead?: Lead;
 }
+
+interface Lead {
+  nome?: string;
+  area?: string | null;
+  relato?: string;
+  cidade?: string | null;
+  /** Respostas sem utilidade na triagem: na segunda, vai ao Comercial com o que tiver. */
+  falhas: number;
+}
+
+const MOTIVO_LEAD = 'Interessado em contratar o escritório (novo atendimento).';
+const ESTADOS_LEAD = ['lead_nome', 'lead_assunto', 'lead_cidade'];
+const MAX_FALHAS_LEAD = 2;
+/** Palavras que, sozinhas, não são um nome. */
+const NAO_NOME = /^(oi|ola|sim|nao|ok|certo|obrigad[oa]|tudo|bem|bom|boa|dia|tarde|noite|pular|quero|contratar|advogad[oa]|ajuda)$/;
 
 const MOTIVOS_GATILHO: Record<GatilhoHumano, string> = {
   pede_pessoa: 'Cliente pediu para falar com uma pessoa.',
@@ -178,12 +195,12 @@ class Contexto {
     return null;
   }
 
-  async encaminhar(motivo: string, verificacao: string, proximoPasso: string, assunto: string, opcoes: { rota?: string | null; setorId?: string | null; textoAntes?: string } = {}) {
+  async encaminhar(motivo: string, verificacao: string, proximoPasso: string, assunto: string, opcoes: { rota?: string | null; setorId?: string | null; textoAntes?: string; nomeExibicao?: string } = {}) {
     const setorId = opcoes.setorId !== undefined ? opcoes.setorId : await this.setorDoCaso();
     const pedido: PedidoEncaminhamento = {
       conversaId: this.cv.id, telefone: this.telefone, clienteId: this.confirmadoEm ? this.clienteId : null,
       processoId: this.confirmadoEm ? this.processoId : null, setorId, rotaChave: opcoes.rota ?? this.dados.equipe ?? null,
-      motivo, verificacao, nomeExibicao: (await this.nomeConfirmado()) ?? this.nomeExibicao(), proximoPasso, assuntoChave: assunto,
+      motivo, verificacao, nomeExibicao: (await this.nomeConfirmado()) ?? opcoes.nomeExibicao ?? this.nomeExibicao(), proximoPasso, assuntoChave: assunto,
     };
     if (opcoes.textoAntes) await this.responder(opcoes.textoAntes);
     const r = await encaminhar(this.c, this.amb, this.op, pedido, this.m.texto);
@@ -260,6 +277,14 @@ class Contexto {
     if (humanos.length && !(this.estado === 'verificando' && humanos.every((g) => g === 'resultado_valores_orientacao') && texto.length < 80 && !/\?/.test(texto))) {
       const g = humanos.includes('cobranca_suspeita') ? 'cobranca_suspeita' : humanos[0];
       const motivo = MOTIVOS_GATILHO[g];
+      // Interessado em contratar (na triagem ou já na primeira mensagem): vai ao Comercial, nunca à pergunta da equipe.
+      const leadNaPrimeira = !this.confirmadoEm && ['inicio', 'aguardando_tipo'].includes(this.estado) && classificarIntencao(texto) === 'novo_cliente';
+      if (ESTADOS_LEAD.includes(this.estado) || leadNaPrimeira) {
+        const lead = this.dados.lead ?? { falhas: 0 };
+        if (!lead.relato && (leadNaPrimeira || this.estado === 'lead_assunto')) { lead.relato = minimizarTexto(texto); lead.area ??= areaDoLead(texto); }
+        this.dados.lead = lead;
+        return this.encaminharLead(`${MOTIVO_LEAD} ${motivo}`);
+      }
       if (this.confirmadoEm || g === 'cobranca_suspeita') {
         return this.encaminhar(motivo, this.verificacaoTexto(), 'Contatar o cliente pelo WhatsApp do setor.', `gatilho:${this.processoId ?? 'geral'}`,
           g === 'cobranca_suspeita' && !this.confirmadoEm ? { setorId: null, rota: this.dados.equipe ?? 'triagem' } : {});
@@ -279,6 +304,10 @@ class Contexto {
         return this.escolherProcesso(texto);
       case 'aguardando_equipe':
         return this.equipe(texto);
+      case 'lead_nome':
+      case 'lead_assunto':
+      case 'lead_cidade':
+        return this.triagemLead(texto);
       case 'confirmado':
         return this.confirmado(texto);
       default:
@@ -298,9 +327,11 @@ class Contexto {
   private async inicio(texto: string) {
     const intencao = classificarIntencao(texto);
     if (intencao === 'novo_cliente') {
-      // Contratação nova: Comercial, sem pedir CPF nem processo.
-      return this.encaminhar('Interessado em contratar o escritório (novo atendimento).', 'Não se aplica: novo atendimento, sem consulta de processo.',
-        'Contatar o interessado pelo WhatsApp do Comercial.', 'comercial', { setorId: null, rota: 'comercial' });
+      // Contratação nova: triagem curta (nome, assunto, cidade) e Comercial. Nunca pede CPF nem processo.
+      const area = areaDoLead(texto);
+      this.dados.lead = { falhas: 0, area, relato: area ? minimizarTexto(texto) : undefined };
+      this.estado = 'lead_nome';
+      return this.responder(M.leadPedirNome());
     }
     const id = extrairIdentificador(texto);
     if (id && id.tipo !== 'nome') return this.identificador(texto);
@@ -315,6 +346,97 @@ class Contexto {
     }
     this.estado = 'aguardando_tipo';
     return this.responder(M.saudacao());
+  }
+
+  /** Triagem de quem quer contratar: uma pergunta curta por mensagem, sem orientação jurídica. */
+  private async triagemLead(texto: string) {
+    const lead: Lead = this.dados.lead ?? { falhas: 0 };
+    this.dados.lead = lead;
+    // Número do processo ou CPF no meio da triagem: é cliente, segue a identificação normal.
+    const id = extrairIdentificador(texto);
+    if (id && (id.tipo === 'processo' || id.tipo === 'cpf')) {
+      this.dados.lead = undefined;
+      this.estado = 'aguardando_identificador';
+      return this.identificador(texto);
+    }
+    const pulou = respostaDePulo(texto);
+    const falhou = async (repetir: string, proximo: () => Promise<void>) => {
+      lead.falhas++;
+      if (lead.falhas >= MAX_FALHAS_LEAD) return this.encaminharLead(MOTIVO_LEAD);
+      return pulou ? proximo() : this.responder(repetir);
+    };
+
+    if (this.estado === 'lead_nome') {
+      // Contou o assunto em vez do nome: anota e pede o nome mais uma vez.
+      const area = pulou ? null : areaDoLead(texto);
+      if (area && !lead.relato) {
+        lead.area = area; lead.relato = minimizarTexto(texto);
+        return this.responder(M.leadPedirNomeDepois());
+      }
+      const nome = pulou ? null : this.nomeDoLead(texto);
+      if (nome) {
+        lead.nome = nome;
+        return this.leadPerguntarAssunto(nome);
+      }
+      return falhou(M.leadNomeNaoEntendido(), () => this.leadPerguntarAssunto());
+    }
+
+    if (this.estado === 'lead_assunto') {
+      const util = !pulou && normalizarNome(texto).replace(/[^a-z]/g, '').length >= 4 && !NAO_NOME.test(normalizarNome(texto));
+      if (util) {
+        lead.relato = minimizarTexto(texto);
+        lead.area = areaDoLead(texto) ?? lead.area ?? null;
+        this.estado = 'lead_cidade';
+        return this.responder(M.leadPedirCidade());
+      }
+      return falhou(M.leadAssuntoNaoEntendido(), async () => { this.estado = 'lead_cidade'; await this.responder(M.leadPedirCidade()); });
+    }
+
+    // lead_cidade: opcional; sem resposta útil, segue assim mesmo.
+    lead.cidade = pulou ? null : this.cidadeDoLead(texto);
+    return this.encaminharLead(MOTIVO_LEAD);
+  }
+
+  private async leadPerguntarAssunto(nome?: string) {
+    // Assunto já contado na primeira mensagem: não pergunta de novo.
+    if (this.dados.lead?.relato) { this.estado = 'lead_cidade'; return this.responder(M.leadPedirCidade()); }
+    this.estado = 'lead_assunto';
+    const primeiro = nome?.split(/\s+/)[0];
+    const comNome = primeiro && /^[A-Za-zÀ-ÿ'-]{2,20}$/.test(primeiro) ? M.leadPedirAssunto(primeiro) : null;
+    return this.responder(comNome && validarMensagemCliente(comNome).ok ? comNome : M.leadPedirAssunto());
+  }
+
+  private nomeDoLead(texto: string): string | null {
+    const completo = extrairNome(texto);
+    if (completo) return completo.slice(0, 80);
+    // Só o primeiro nome: aceita, para não travar a conversa.
+    const t = texto.trim().replace(/^(meu nome [eé]|me chamo|sou (o|a)|sou)\s+/i, '').replace(/[.!]+$/, '').trim();
+    if (/^[A-Za-zÀ-ÿ'-]{2,30}$/.test(t) && !NAO_NOME.test(normalizarNome(t))) return t;
+    return null;
+  }
+
+  private cidadeDoLead(texto: string): string | null {
+    const t = texto.trim().replace(/^(eu )?(moro|resido|sou|estou|fico)( aqui)? (em|de|no|na)\s+/i, '').replace(/^(em|de)\s+/i, '').replace(/[.!]+$/, '').trim();
+    if (!/[A-Za-zÀ-ÿ]{2}/.test(t) || /\d{4}/.test(t)) return null;
+    return minimizarTexto(t).slice(0, 60);
+  }
+
+  /** Fim da triagem: Comercial com o resumo do que o interessado contou. A mensagem ao cliente é a do encaminhamento. */
+  private async encaminharLead(motivo: string) {
+    const lead = this.dados.lead ?? { falhas: 0 };
+    const relato = lead.relato ? lead.relato.replace(/\s+/g, ' ').trim() : '';
+    const relatoCurto = relato.length > 300 ? relato.slice(0, 299) + '…' : relato;
+    const resumo = [
+      'Contatar o interessado pelo WhatsApp do Comercial.',
+      `Nome informado: ${lead.nome ?? 'não informado'}.`,
+      `Área provável: ${lead.area ?? 'não identificada'}.`,
+      `Cidade: ${lead.cidade ?? 'não informada'}.`,
+      `Relato: ${relatoCurto ? `"${relatoCurto}"` : 'não informado'}.`,
+    ].join(' ');
+    this.dados.lead = undefined;
+    return this.encaminhar(motivo, 'Não se aplica: novo atendimento, sem consulta de processo.', resumo, 'comercial', {
+      setorId: null, rota: 'comercial', nomeExibicao: lead.nome ? `${lead.nome} (informado pelo interessado, não confirmado)` : undefined,
+    });
   }
 
   private async identificador(texto: string) {
