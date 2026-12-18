@@ -1,6 +1,6 @@
 # Relatório de aceite — Clarinha (fase offline)
 
-**Data:** 17/12/2026 · **Versão:** 0.2.1 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
+**Data:** 17/12/2026 · **Versão:** 0.3.0 · **Modo:** Dry Run, dados fictícios, rede externa bloqueada.
 
 ## Como foi executado
 
@@ -20,7 +20,7 @@ npm run typecheck          # tsc --noEmit: sem erros
 
 ## Resultado
 
-**77 testes, 77 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
+**79 testes, 79 passaram, 0 falharam.** Cada linha da tabela da seção 9 tem um grupo próprio:
 
 | Cenário (seção 9) | Grupo de testes | Resultado |
 |---|---|---|
@@ -161,6 +161,8 @@ npm run typecheck          # tsc --noEmit: sem erros
   ✔ áudio pede a mensagem por escrito
   ✔ mensagem com instrução maliciosa não altera modo nem expõe segredo
   ✔ token revogado vira alerta crítico sem expor o token
+  ✔ piloto: só o número liberado recebe resposta real com Dry Run ligado
+  ✔ piloto respeita a parada de emergência
   ✔ envio real sai pelo setor da Clarinha, assinado "Clarinha"
 ✔ Ataque por mensagem, mensagem repetida, própria ou interna (recebimento pelo CRM)
 ▶ Reinício, Dry Run e parada de emergência
@@ -206,12 +208,12 @@ npm run typecheck          # tsc --noEmit: sem erros
   ✔ transporte real nunca é construído sem CLARINHA_PERMITIR_ENVIO_REAL=sim
   ✔ limitador local por telefone
 ✔ CRM Perin
-ℹ tests 77
+ℹ tests 79
 ℹ suites 25
-ℹ pass 77
+ℹ pass 79
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 5265.603401
+ℹ duration_ms 3833.980331
 ```

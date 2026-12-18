@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Db, Executor } from '../nucleo/db.ts';
 import { sanitizarErro, transacao } from '../nucleo/db.ts';
-import { lerOperacao, type Ambiente, type Operacao } from '../nucleo/config.ts';
+import { lerOperacao, liberadoNoPiloto, type Ambiente, type Operacao } from '../nucleo/config.ts';
 import { alertar, auditar } from '../nucleo/registro.ts';
 import { validarMensagemCliente } from './modelos.ts';
 import { destinoInternoValido, setorPorId } from './roteamento.ts';
@@ -41,8 +41,10 @@ export function chaveIdempotencia(i: ItemFila, modo: string): string {
 
 export async function enfileirar(c: Executor, amb: Ambiente, i: ItemFila, op?: Operacao): Promise<ResultadoEnfileirar> {
   op = op ?? (await lerOperacao(c));
-  const modo = op.dry_run ? 'dry_run' : 'real';
-  let status = op.dry_run ? 'previa' : 'pendente';
+  // Piloto: cliente liberado no .env recebe resposta real mesmo com Dry Run ligado.
+  const previa = op.dry_run && !liberadoNoPiloto(amb, i.destinatarioTipo, i.destinatario);
+  const modo = previa ? 'dry_run' : 'real';
+  let status = previa ? 'previa' : 'pendente';
   let motivo = i.motivo;
 
   if (i.destinatarioTipo === 'cliente') {
@@ -102,6 +104,17 @@ export interface ResultadoDespacho {
   motivoParado?: string;
 }
 
+/** Números liberados no piloto, com e sem o nono dígito (o CRM pode trazer qualquer um dos dois). */
+function variantesPiloto(amb: Ambiente): string[] {
+  const out = new Set<string>();
+  for (const n of amb.numerosLiberados) {
+    out.add(n);
+    if (n.length === 14 && n[5] === '9') out.add(n.slice(0, 5) + n.slice(6));
+    if (n.length === 13) out.add(n.slice(0, 5) + '9' + n.slice(5));
+  }
+  return [...out];
+}
+
 /** Por que a saída real está parada (ou null se pode enviar). */
 export function motivoSaidaParada(op: Operacao, amb: Ambiente): string | null {
   if (op.parada_emergencia) return 'parada de emergência ativa';
@@ -121,16 +134,22 @@ export async function despacharFila(db: Db, amb: Ambiente, transporte: Transport
     const feito = await transacao(db, async (c) => {
       const op = await lerOperacao(c);
       const parado = motivoSaidaParada(op, amb);
-      if (parado) {
+      // Piloto: com a saída geral parada (exceto parada de emergência), só saem itens para clientes liberados.
+      const piloto = !!parado && !op.parada_emergencia && amb.numerosLiberados.length > 0;
+      if (parado && !piloto) {
         res.motivoParado = parado;
         return false;
       }
       const r = await c.query(
         `SELECT * FROM fila_saida WHERE modo='real' AND status IN ('pendente','falha') AND proxima_tentativa <= now()
+           AND ($1::boolean = false OR (destinatario_tipo='cliente' AND destinatario_e164 = ANY($2::text[])))
          ORDER BY criado LIMIT 1 FOR UPDATE SKIP LOCKED`,
+        [piloto, variantesPiloto(amb)],
       );
       const item = r.rows[0];
-      if (!item) return false;
+      if (!item) { if (parado) res.motivoParado = parado; return false; }
+      // Conferência dupla: no piloto, nada fora da lista sai.
+      if (piloto && !liberadoNoPiloto(amb, item.destinatario_tipo, item.destinatario_e164)) return false;
       const bloqueio = await rechecarAntesDeEnviar(c, amb, item);
       if (bloqueio) {
         await c.query(`UPDATE fila_saida SET status='cancelado', motivo=$2, atualizado=now() WHERE id=$1`, [item.id, bloqueio]);

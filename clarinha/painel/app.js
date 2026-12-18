@@ -333,6 +333,7 @@ TELAS.conexoes = async (v) => {
       h('div', {}, 'WhatsApp: transporte ', chip(c.transporte), ' · envio real no .env: ', chip(c.envio_real_permitido_env ? 'permitido' : 'não permitido', c.envio_real_permitido_env ? 'pend' : 'ok'),
         ' · CRM Perin: ', chip(c.crm_configurado ? 'token no .env' : 'não configurado'),
         ' · recebimento: ', chip(c.crm_recebendo ? 'ligado' : 'desligado', c.crm_recebendo ? 'ok' : 'pend')),
+      c.piloto && c.piloto.length ? h('div', { class: 'aviso' }, 'Piloto: respostas REAIS só para ' + c.piloto.join(', ') + '. Todos os outros destinos, inclusive setores, continuam em prévia enquanto o Dry Run estiver ligado.') : null,
       h('div', {}, 'Número exclusivo da Clarinha: ' + c.numero_clarinha + ' (setor da Clarinha no CRM)'),
       h('div', { class: 'aviso' }, 'Em Dry Run, as mensagens recebidas pelo CRM geram só prévias: nada é enviado.'),
       c.crm_recebendo && EU.papel === 'admin' ? h('div', { class: 'linha' },

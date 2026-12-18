@@ -1,4 +1,4 @@
-import type { Ambiente } from '../nucleo/config.ts';
+import { liberadoNoPiloto, type Ambiente } from '../nucleo/config.ts';
 import { ClienteCrm } from './crm.ts';
 
 /** Adaptador substituível de envio. */
@@ -31,12 +31,18 @@ export class TransporteCrm implements Transporte {
   private numero: string;
   private canalId: string | null = null;
   constructor(amb: Ambiente, crm?: ClienteCrm) {
-    if (!amb.permitirEnvioReal) throw new Error('Envio real não autorizado neste ambiente.');
+    if (!amb.permitirEnvioReal && !amb.numerosLiberados.length) throw new Error('Envio real não autorizado neste ambiente.');
     if (!amb.crm) throw new Error('CRM não configurado.');
     this.crm = crm ?? new ClienteCrm(amb.crm);
     this.numero = amb.numeroClarinha;
+    this.amb = amb;
   }
+  private amb: Ambiente;
   async enviar(destino: string, texto: string, idempotencia: string) {
+    // Sem a liberação geral do .env, só os números do piloto podem receber (trava independente da fila).
+    if (!this.amb.permitirEnvioReal && !liberadoNoPiloto(this.amb, 'cliente', destino)) {
+      throw new Error('destino fora do piloto: envio real não autorizado no .env');
+    }
     if (!this.canalId) this.canalId = (await this.crm.canalDoNumero(this.numero)).canal_id;
     try {
       const r = await this.crm.enviar({ canal_id: this.canalId, numero: destino, texto, autor: 'Clarinha' });
@@ -49,6 +55,6 @@ export class TransporteCrm implements Transporte {
 }
 
 export function criarTransporte(amb: Ambiente, crm?: ClienteCrm): Transporte {
-  if (amb.transporte === 'crm' && amb.permitirEnvioReal && amb.crm) return new TransporteCrm(amb, crm);
+  if (amb.transporte === 'crm' && amb.crm && (amb.permitirEnvioReal || amb.numerosLiberados.length)) return new TransporteCrm(amb, crm);
   return new TransporteFicticio();
 }

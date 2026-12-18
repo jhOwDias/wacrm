@@ -1,4 +1,5 @@
 import type { Executor } from './db.ts';
+import { mesmoTelefone, telefoneE164 } from './texto.ts';
 
 /** Configuração estática lida do ambiente (.env local, nunca versionado). */
 export interface Ambiente {
@@ -14,6 +15,11 @@ export interface Ambiente {
   transporte: 'ficticio' | 'crm';
   /** API pública do CRM Perin (functions/v1/cw-api): envio por mensagem.enviar e recebimento por consulta. */
   crm: { url: string; apiKey: string; receber: boolean; intervaloSeg: number } | null;
+  /**
+   * Piloto: números de clientes que recebem respostas REAIS mesmo com Dry Run ligado (CLARINHA_NUMEROS_LIBERADOS,
+   * separados por vírgula). Todos os outros destinos, inclusive setores, continuam só em prévia.
+   */
+  numerosLiberados: string[];
   fusoEscritorio: string;
   numeroClarinha: string;
   astrea: { baseUrl: string; clientId: string; clientSecret: string; deviceUrl: string; tokenUrl: string } | null;
@@ -50,6 +56,7 @@ export function lerAmbiente(env: NodeJS.ProcessEnv = process.env): Ambiente {
           intervaloSeg: Math.max(10, Number(env.CRM_INTERVALO_SEG || 15)),
         }
       : null,
+    numerosLiberados: (env.CLARINHA_NUMEROS_LIBERADOS || '').split(',').map((x) => telefoneE164(x.trim())).filter((x): x is string => !!x),
     fusoEscritorio: env.CLARINHA_FUSO || 'America/Campo_Grande',
     numeroClarinha: env.CLARINHA_NUMERO || '+556796624570',
     astrea:
@@ -128,4 +135,9 @@ export async function aplicarRegrasDeInicio(db: Executor): Promise<void> {
   await db.query(
     `INSERT INTO auditoria (ator, acao, detalhes) VALUES ('sistema', 'inicio_servico', '{"dry_run": true}')`,
   );
+}
+
+/** Destino de cliente liberado para o piloto (respostas reais com Dry Run ligado). */
+export function liberadoNoPiloto(amb: Ambiente, destinatarioTipo: string, destino: string): boolean {
+  return destinatarioTipo === 'cliente' && amb.numerosLiberados.some((n) => mesmoTelefone(n, destino));
 }

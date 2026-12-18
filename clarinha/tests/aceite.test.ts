@@ -536,6 +536,32 @@ describe('Ataque por mensagem, mensagem repetida, própria ou interna (recebimen
     await receptor.ciclo();
     assert.equal((await db.query(`SELECT 1 FROM alertas WHERE tipo='crm_recepcao_falhou' AND resolvido_em IS NULL`)).rowCount, 0);
   });
+  it('piloto: só o número liberado recebe resposta real com Dry Run ligado', async () => {
+    const ambPiloto = ambienteTeste({ CRM_API_KEY: crm.token, CLARINHA_TRANSPORTE: 'crm', CLARINHA_NUMEROS_LIBERADOS: '+556798546168, 67 93500-9929' });
+    assert.equal((await lerOperacao(db)).dry_run, true);
+    const rp = new ReceptorCrm(db, ambPiloto, new ClienteCrm(ambPiloto.crm!, crm.fetch));
+    crm.mensagem('556798546168', 'Oi');           // liberado (sem o nono dígito, como no .env)
+    crm.mensagem('5567935009929', 'Oi');          // liberado
+    crm.mensagem('5567900000067', 'Oi');          // cliente comum
+    await rp.ciclo();
+    const t = new TransporteCrm(ambPiloto, new ClienteCrm(ambPiloto.crm!, crm.fetch));
+    const antes = crm.enviados.length;
+    const r = await despacharFila(db, ambPiloto, t);
+    assert.equal(r.enviados, 2);
+    assert.deepEqual(crm.enviados.slice(antes).map((e) => e.numero).sort(), ['5567935009929', '556798546168']);
+    assert.equal((await fila(db, `destinatario_e164='+5567900000067'`))[0].status, 'previa');
+    assert.ok((await fila(db, `destinatario_tipo='setor'`)).every((f) => f.modo === 'dry_run' || f.status !== 'aceito'));
+    await assert.rejects(t.enviar('+5567900000067', 'x', 'i'), /fora do piloto/);
+  });
+  it('piloto respeita a parada de emergência', async () => {
+    const ambPiloto = ambienteTeste({ CRM_API_KEY: crm.token, CLARINHA_TRANSPORTE: 'crm', CLARINHA_NUMEROS_LIBERADOS: '+556798546168' });
+    await gravarOperacao(db, 'parada_emergencia', true);
+    crm.mensagem('556798546168', 'De novo');
+    await new ReceptorCrm(db, ambPiloto, new ClienteCrm(ambPiloto.crm!, crm.fetch)).ciclo();
+    const r = await despacharFila(db, ambPiloto, new TransporteCrm(ambPiloto, new ClienteCrm(ambPiloto.crm!, crm.fetch)));
+    assert.equal(r.enviados, 0);
+    await gravarOperacao(db, 'parada_emergencia', false);
+  });
   it('envio real sai pelo setor da Clarinha, assinado "Clarinha"', async () => {
     const ambReal = ambienteTeste({ CRM_API_KEY: crm.token, CLARINHA_TRANSPORTE: 'crm', CLARINHA_PERMITIR_ENVIO_REAL: 'sim' });
     const t = new TransporteCrm(ambReal, new ClienteCrm(ambReal.crm!, crm.fetch));

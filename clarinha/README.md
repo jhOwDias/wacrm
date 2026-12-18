@@ -81,6 +81,8 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
      endereço público. Na primeira consulta ela marca o início e não responde ao que chegou antes.
    - **Teste de envio:** com `CLARINHA_NUMERO_TESTE` no `.env`, `docker compose -p clarinha exec app node src/cli.ts testar-envio --numero <o mesmo número>`
      manda uma única mensagem real só para esse número, sem mexer no Dry Run.
+   - **Piloto:** `CLARINHA_NUMEROS_LIBERADOS=+5567...,+5567...` no `.env` faz só esses clientes receberem respostas
+     reais com o Dry Run ligado. Setores e os demais clientes continuam em prévia; a parada de emergência vale também.
    - A Clarinha **não altera nada no CRM**: só lê conversas e envia mensagens pela API. Nenhuma configuração do CRM
      precisa mudar.
 7. Testar o fluxo completo **ainda em Dry Run**.
@@ -92,7 +94,7 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
 ```bash
 npm ci
 npm run typecheck
-./scripts/testes.sh      # PostgreSQL descartável em Docker + 77 testes de aceite, sem rede externa
+./scripts/testes.sh      # PostgreSQL descartável em Docker + 79 testes de aceite, sem rede externa
 ```
 
 Requer Node.js 22.18 ou mais novo (o código TypeScript roda direto, sem etapa de build).

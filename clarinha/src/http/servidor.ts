@@ -92,7 +92,7 @@ r('GET', '/api/visao', async (ctx) => {
     operacao: op,
     saida_real_parada: motivoSaidaParada(op, amb),
     conexoes: {
-      transporte: amb.transporte, envio_real_permitido_env: amb.permitirEnvioReal, crm_configurado: !!amb.crm, crm_recebendo: !!amb.crm?.receber,
+      transporte: amb.transporte, envio_real_permitido_env: amb.permitirEnvioReal, crm_configurado: !!amb.crm, crm_recebendo: !!amb.crm?.receber, piloto: amb.numerosLiberados.map(mascararTelefone),
       astrea_configurado: !!amb.astrea, numero_clarinha: amb.numeroClarinha, ultimo_batimento: batimento,
     },
     contagens: {
