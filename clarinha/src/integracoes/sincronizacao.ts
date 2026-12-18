@@ -34,9 +34,15 @@ export function dataHoraNoFuso(data: string, hora: string, fuso: string): Date {
   return new Date(palpite - (comoLocal - palpite));
 }
 
-/** Setor pelas etiquetas EXATAS do Astrea. Sem etiqueta mapeada: sem setor. Mais de um: conflito. */
-export function setorPelasEtiquetas(tags: string[], mapa: Record<string, string>): { setor: string | null; conflito: boolean } {
+/**
+ * Setor pelas etiquetas EXATAS do Astrea. Sem etiqueta mapeada: sem setor. Mais de um: conflito,
+ * salvo Previdenciário judicial + administrativo juntos: aí decide o tipo do caso no Astrea (CASE = administrativo).
+ */
+export function setorPelasEtiquetas(tags: string[], mapa: Record<string, string>, caseType?: string | null): { setor: string | null; conflito: boolean } {
   const achados = new Set(tags.map((t) => mapa[t.trim()]).filter(Boolean));
+  if (achados.size === 2 && achados.has('previdenciario_judicial') && achados.has('previdenciario_administrativo') && caseType) {
+    return { setor: caseType === 'CASE' ? 'previdenciario_administrativo' : 'previdenciario_judicial', conflito: false };
+  }
   if (achados.size === 1) return { setor: [...achados][0], conflito: false };
   return { setor: null, conflito: achados.size > 1 };
 }
@@ -118,7 +124,7 @@ export async function sincronizar(db: Db, amb: Ambiente, fonte: Fonte, o: Opcoes
            ON CONFLICT (sincronizacao_id, origem_id) DO UPDATE SET dados=EXCLUDED.dados`,
           [sid, it.id, JSON.stringify(it)],
         );
-        const { setor, conflito } = setorPelasEtiquetas((it.tags ?? []).map((t) => t.name ?? ''), op.mapa_etiquetas);
+        const { setor, conflito } = setorPelasEtiquetas((it.tags ?? []).map((t) => t.name ?? ''), op.mapa_etiquetas, it.caseType);
         const area = conflito ? 'conflito' : setor ?? 'sem_setor';
         contagens[area] = (contagens[area] ?? 0) + 1;
       }
@@ -182,7 +188,7 @@ export async function sincronizar(db: Db, amb: Ambiente, fonte: Fonte, o: Opcoes
 
 async function aplicarProcesso(c: Executor, op: Operacao, it: ProcessoAstrea): Promise<void> {
   const tags = (it.tags ?? []).map((t) => t.name ?? '').filter(Boolean);
-  const { setor, conflito } = setorPelasEtiquetas(tags, op.mapa_etiquetas);
+  const { setor, conflito } = setorPelasEtiquetas(tags, op.mapa_etiquetas, it.caseType);
   const numero = it.lawsuitNumber ? apenasDigitos(it.lawsuitNumber) || null : null;
   const tipo = setor === 'previdenciario_administrativo' || it.caseType === 'CASE' ? 'administrativo' : 'judicial';
   const inativo = it.status === 'INACTIVE';

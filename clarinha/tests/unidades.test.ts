@@ -73,6 +73,10 @@ describe('Áreas pelo Astrea', () => {
     assert.deepEqual(setorPelasEtiquetas(['Trabalhista', 'Cível'], mapa), { setor: null, conflito: true });
     assert.deepEqual(setorPelasEtiquetas(['Procedimento Comum Cível'], mapa), { setor: null, conflito: false });
     assert.deepEqual(setorPelasEtiquetas(['Trabalhista'], mapa), { setor: 'trabalhista', conflito: false });
+    const prev = { 'PREVIDENCIÁRIO': 'previdenciario_judicial', 'INSS (Administrativo)': 'previdenciario_administrativo' };
+    assert.deepEqual(setorPelasEtiquetas(['PREVIDENCIÁRIO', 'INSS (Administrativo)'], prev, 'CASE'), { setor: 'previdenciario_administrativo', conflito: false });
+    assert.deepEqual(setorPelasEtiquetas(['PREVIDENCIÁRIO', 'INSS (Administrativo)'], prev, 'LAWSUIT'), { setor: 'previdenciario_judicial', conflito: false });
+    assert.deepEqual(setorPelasEtiquetas(['PREVIDENCIÁRIO', 'INSS (Administrativo)'], prev), { setor: null, conflito: true });
   });
   it('horário do compromisso no fuso do escritório', () => {
     assert.equal(dataHoraNoFuso('2027-01-15', '14:00', 'America/Campo_Grande').toISOString(), '2027-01-15T18:00:00.000Z');
