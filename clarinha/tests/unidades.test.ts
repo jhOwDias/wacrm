@@ -176,3 +176,11 @@ describe('Registros do Astrea explicados ao cliente', () => {
     assert.equal(explicarRegistroAstrea('Juntada de petição da parte autora.'), null);
   });
 });
+
+describe('Intenção de andamento', () => {
+  it('entende pedidos soltos sobre o processo', async () => {
+    const { classificarIntencao } = await import('../src/atendimento/classificador.ts');
+    for (const t of ['Quero saber aqui o processo', 'queria ver o processo', 'consultar a minha ação', 'Quero saber meu processo'])
+      assert.equal(classificarIntencao(t), 'andamento', t);
+  });
+});

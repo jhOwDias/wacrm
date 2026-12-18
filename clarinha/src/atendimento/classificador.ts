@@ -56,6 +56,7 @@ export function classificarIntencao(texto: string): Intencao {
   if (/\b(enviei|mandei|segue (o|a)|em anexo|anexei|ja enviei)\b/.test(t)) return 'documento_enviado';
   if (/\b(documento|documentos|papel|papeis|falta (algum|enviar))\b/.test(t)) return 'documentos';
   if (/\b(andamento|como esta|novidade|movimentac|situacao|meu processo|meu pedido|atualizac)\b/.test(t)) return 'andamento';
+  if (/\b(saber|ver|consultar|acompanhar|olhar|verificar)\b.{0,25}\b(processo|caso|acao)\b/.test(t)) return 'andamento';
   if (/^(sim|recebi|confirmo|ok|certo|recebido|confirmado|ciente)\b/.test(t)) return 'confirmacao';
   if (/\b(ja sou cliente|sou cliente|tenho (um )?processo|ja tenho|sou atendid)/.test(t)) return 'cliente_existente';
   return 'indefinida';
