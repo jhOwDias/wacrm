@@ -129,7 +129,7 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     const r = await falarCrm(tel, LUCIA, 'Oi', 'Já sou cliente', 'Lúcia Rocha Campos', '042.520.110-43');
     assert.equal(r[1].respostas[0], M.pedirIdentificador());
     assert.match(r[1].respostas[0], /nome completo e seu CPF/);
-    assert.equal(r[2].respostas[0], M.pedirCpf());
+    assert.equal(r[2].respostas[0], M.pedirProcessoOuCpf());
     assert.equal(r[3].estado, 'confirmado');
     assert.equal(r[3].respostas[0], M.confirmado());
     const ct = (await db.query(`SELECT origem, verificado FROM contatos WHERE telefone_e164=$1`, [tel])).rows[0];
@@ -142,11 +142,24 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     const r = await falarCrm('+5567900000071', LUCIA, 'Já sou cliente', 'Lúcia Rocha Campos, CPF 042.520.110-43');
     assert.equal(r[1].estado, 'confirmado');
   });
-  it('número do processo, depois nome e CPF', async () => {
-    const r = await falarCrm('+5567900000072', LUCIA, 'Meu processo é 0007777-55.2025.5.24.0004', 'Lúcia Rocha Campos', '04252011043');
+  it('número do processo + nome completo já confirmam, sem CPF', async () => {
+    const r = await falarCrm('+5567900000072', null, 'Meu processo é 0007777-55.2025.5.24.0004', 'Lúcia Rocha Campos');
     assert.equal(r[0].respostas[0], M.pedirNomeCompleto());
-    assert.equal(r[1].respostas[0], M.pedirCpf());
+    assert.equal(r[1].estado, 'confirmado');
+    assert.equal((await db.query(`SELECT count(*) n FROM contatos WHERE telefone_e164='+5567900000072'`)).rows[0].n, '0', 'processo + nome não vincula o celular');
+  });
+  it('quer saber do processo: depois de confirmar já responde o andamento, sem perguntar de novo', async () => {
+    const r = await falarCrm('+5567900000076', null, 'Oi, quero saber sobre meu processo', 'Lúcia Rocha Campos', '0007777-55.2025.5.24.0004');
+    assert.equal(r[0].respostas[0], M.pedirIdentificador());
+    assert.equal(r[1].respostas[0], M.pedirProcessoOuCpf());
     assert.equal(r[2].estado, 'confirmado');
+    assert.equal(r[2].respostas[0], M.cadastroConfirmado());
+    assert.ok(r[2].respostas.length >= 2 || r[2].estado !== 'confirmado', 'responde o andamento na mesma vez');
+  });
+  it('nome certo + número de processo de outra pessoa: não confirma', async () => {
+    const r = await falarCrm('+5567900000077', null, 'Já sou cliente', 'Lúcia Rocha Campos', '0001234-56.2025.5.24.0001', '0001234-56.2025.5.24.0001', '0001234-56.2025.5.24.0001');
+    assert.ok(r.every((x) => x.estado !== 'confirmado'));
+    assert.doesNotMatch(todas(r), /Reclamação|juntad|audi[êe]ncia/i);
   });
   it('quem sabe o nome mas tem outro CPF no CRM não consulta o processo de outra pessoa', async () => {
     const intruso = { nome: 'Fulano Intruso Teste', cpf: '52998224725' };
@@ -156,6 +169,7 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     assert.equal((await db.query(`SELECT count(*) n FROM contatos WHERE telefone_e164='+5567900000073'`)).rows[0].n, '0');
   });
   it('CPF certo da cliente, mas o contato do CRM deste celular é de outra pessoa: não confirma', async () => {
+    await db.query(`UPDATE clientes SET cpf_hash=NULL, cpf_final=NULL WHERE nome_normalizado='lucia rocha campos'`);
     const r = await falarCrm('+5567900000074', { nome: 'Fulano Intruso Teste', cpf: LUCIA.cpf }, 'Já sou cliente', 'Lúcia Rocha Campos', LUCIA.cpf, LUCIA.cpf, LUCIA.cpf);
     assert.ok(r.every((x) => x.estado !== 'confirmado'));
   });
@@ -246,12 +260,11 @@ describe('Telefone divergente, homônimo, terceiro e múltiplos casos', () => {
   const proibido = /Maria|trabalhist|juntad|documento apresentado|0001234|audi[êe]ncia|Carla|0004444|0003333/i;
   // A pergunta de equipe e o aviso do setor escolhido PELO CLIENTE não revelam dados do caso.
   const semRoteamento = (t: string) => t.replace(M.perguntarEquipe(), '').replace(/Vou encaminhar seu atendimento ao Setor Trabalhista[^\n]*/g, '');
-  it('telefone divergente: nenhum dado revelado', async () => {
+  it('telefone divergente: só o CPF não basta, pede o nome e não revela nada', async () => {
     const rs = await falar(db, amb, '+5567900000077', 'Tenho processo', '111.444.777-35', 'trabalhista');
+    assert.equal(rs[1].respostas[0], M.pedirNomeCompleto());
+    assert.ok(rs.every((r) => r.estado !== 'confirmado'));
     assert.doesNotMatch(semRoteamento(todas(rs)), proibido);
-    const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164='+5567900000077'`)).rows[0];
-    assert.match(p.verificacao, /telefone do remetente não confere/);
-    assert.equal(p.cliente_id, null);
   });
   it('homônimo: nenhum dado revelado', async () => {
     const rs = await falar(db, amb, TEL.jose, 'Tenho processo', 'José da Silva Santos', 'trabalhista');
@@ -274,12 +287,11 @@ describe('Telefone divergente, homônimo, terceiro e múltiplos casos', () => {
     assert.equal(ok[1].respostas[0], 'Seu processo está aguardando a análise do juiz.');
   });
   it('número do processo enviado quando ela pergunta a equipe: busca o processo, não vira triagem', async () => {
-    const rs = await falar(db, amb, '+5567900000079', 'Tenho processo', 'Maria Aparecida Souza', '0001234-56.2025.5.24.0001');
-    assert.equal(rs[1].estado, 'aguardando_equipe');
+    const rs = await falar(db, amb, '+5567900000079', 'Tenho processo', 'José da Silva Santos', '0001234-56.2025.5.24.0001');
+    const i = rs.findIndex((r) => r.estado === 'aguardando_equipe');
+    assert.ok(i >= 0, 'homônimo: pergunta a equipe');
+    assert.equal(rs[i + 1]?.respostas[0] ?? rs.at(-1)!.respostas[0], M.pedirNomeCompleto());
     assert.doesNotMatch(semRoteamento(todas(rs)), proibido);
-    const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164='+5567900000079'`)).rows[0];
-    assert.match(p.verificacao, /processo/);
-    assert.equal(p.cliente_id, null);
   });
   it('limita tentativas de verificação', async () => {
     const rs = await falar(db, amb, TEL.maria, 'Tenho processo', '111.444.777-35', 'Maria Errada', 'Maria Errada Dois', 'Maria Errada Tres');

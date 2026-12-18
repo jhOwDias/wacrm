@@ -1,3 +1,4 @@
+import { areaDoProcesso } from '../src/atendimento/identificacao.ts';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import './apoio.ts';
@@ -120,5 +121,16 @@ describe('CRM Perin', () => {
     assert.ok(await l.permitir('a'));
     assert.ok(await l.permitir('a'));
     assert.equal(await l.permitir('a'), false);
+  });
+});
+
+describe('Área do processo (equipe automática, sem perguntar ao cliente)', () => {
+  it('usa a Justiça do número CNJ e as palavras da classe/assunto', () => {
+    assert.equal(areaDoProcesso({ numero: '00012345620255240001' }), 'trabalhista');
+    assert.equal(areaDoProcesso({ numero: '50053567620264036201' }), 'previdenciario_judicial');
+    assert.equal(areaDoProcesso({ numero: '08257360320258120001', classe: 'Procedimento Comum Cível' }), 'civel');
+    assert.equal(areaDoProcesso({ numero: '08257360320258120001', assunto: 'Auxílio-Acidente (Art. 86)' }), 'previdenciario_judicial');
+    assert.equal(areaDoProcesso({ tipo: 'administrativo' }), 'previdenciario_administrativo');
+    assert.equal(areaDoProcesso({ numero: null, classe: '' }), null);
   });
 });

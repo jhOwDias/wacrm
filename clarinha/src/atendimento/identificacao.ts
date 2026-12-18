@@ -1,5 +1,5 @@
 import type { Executor } from '../nucleo/db.ts';
-import { apenasDigitos, hashCpf, mesmoTelefone, normalizarNome } from '../nucleo/texto.ts';
+import { apenasDigitos, hashCpf, mesmoTelefone, normalizarNome, numeroCnj } from '../nucleo/texto.ts';
 import type { Identificador } from './classificador.ts';
 
 export type EstadoBusca = 'unico' | 'nenhum' | 'ambiguo' | 'indisponivel' | 'sincronizacao_incompleta';
@@ -101,4 +101,67 @@ export async function salvarVinculoCrm(c: Executor, pimenta: string, clienteId: 
      ON CONFLICT (cliente_id, telefone_e164) DO UPDATE SET verificado=true, ativo=true`,
     [clienteId, telefone],
   );
+}
+
+/**
+ * CPF informado por quem está sem celular vinculado. Referências possíveis, nesta ordem:
+ * o CPF do cadastro (quando houver) ou o CPF do contato do CRM deste celular, desde que o nome
+ * desse contato seja o mesmo do cliente no Astrea. Sem referência, o CPF não serve para conferir.
+ */
+export async function conferirCpf(
+  c: Executor, pimenta: string, clienteId: string, resposta: string, contato: { nome: string | null; cpf: string | null } | null,
+): Promise<{ resultado: 'confere' | 'diverge' | 'sem_referencia'; fonte?: 'astrea' | 'crm' }> {
+  const cl = (await c.query('SELECT nome_normalizado, cpf_hash FROM clientes WHERE id=$1', [clienteId])).rows[0];
+  if (!cl) return { resultado: 'sem_referencia' };
+  if (cl.cpf_hash) return { resultado: hashCpf(resposta, pimenta) === cl.cpf_hash ? 'confere' : 'diverge', fonte: 'astrea' };
+  if (contato?.cpf && contato.nome && normalizarNome(contato.nome) === cl.nome_normalizado) {
+    return { resultado: (await conferirCpfPeloCrm(c, clienteId, resposta, contato)) ? 'confere' : 'diverge', fonte: 'crm' };
+  }
+  return { resultado: 'sem_referencia' };
+}
+
+/** Número do processo (ou referência administrativa) citado no texto, se for de um processo deste cliente. */
+export async function processoDoCliente(c: Executor, clienteId: string, texto: string): Promise<string | null> {
+  const cnj = numeroCnj(texto);
+  const d = apenasDigitos(texto);
+  const r = (await c.query(
+    `SELECT p.id FROM processos p JOIN processo_clientes pc ON pc.processo_id=p.id
+     WHERE pc.cliente_id=$1 AND (p.numero=$2 OR $3 = ANY(p.referencias_admin))`,
+    [clienteId, cnj ?? '-', d || '-'],
+  )).rows;
+  return r.length === 1 ? r[0].id : null;
+}
+
+/**
+ * Equipe do caso, sem perguntar ao cliente: setor definido no processo (etiquetas do Astrea) ou,
+ * sem ele, pela área do processo (tipo, classe, assunto, etiquetas e a Justiça do número CNJ).
+ * Vários processos com áreas diferentes: null (aí a Clarinha pergunta).
+ */
+export async function rotaDoCaso(c: Executor, clienteId: string, processoId?: string | null): Promise<{ setorId: string | null; rota: string | null } | null> {
+  const ps = (await c.query(
+    `SELECT p.numero, p.tipo, p.classe, p.assunto, p.etiquetas, p.setor_id, p.setor_conflito FROM processos p
+     JOIN processo_clientes pc ON pc.processo_id=p.id WHERE pc.cliente_id=$1 AND ($2::uuid IS NULL OR p.id=$2)`,
+    [clienteId, processoId ?? null],
+  )).rows;
+  const rotas = new Set<string>();
+  for (const p of ps) {
+    if (p.setor_id && !p.setor_conflito) { rotas.add(`setor:${p.setor_id}`); continue; }
+    const r = areaDoProcesso(p);
+    if (!r) return null;
+    rotas.add(`rota:${r}`);
+  }
+  if (rotas.size !== 1) return null;
+  const [k, v] = [...rotas][0].split(/:(.*)/s);
+  return k === 'setor' ? { setorId: v, rota: null } : { setorId: null, rota: v };
+}
+
+/** Área pelo conteúdo do processo. Justiça no CNJ (NNNNNNN-DD.AAAA.J.TR.OOOO): 5 = Trabalho, 4 = Federal. */
+export function areaDoProcesso(p: { numero?: string | null; tipo?: string; classe?: string; assunto?: string; etiquetas?: string[] }): string | null {
+  if (p.tipo === 'administrativo') return 'previdenciario_administrativo';
+  const t = normalizarNome([p.classe, p.assunto, ...(p.etiquetas ?? [])].join(' '));
+  const j = p.numero && p.numero.length === 20 ? p.numero[13] : null;
+  if (/\btrabalh|reclamac/.test(t) || j === '5') return 'trabalhista';
+  if (/previdenci|aposentad|beneficio|auxilio|\bbpc\b|\bloas\b|\binss\b|acidentari|salario maternidade|pensao por morte/.test(t) || j === '4') return 'previdenciario_judicial';
+  if (j === '8') return 'civel';
+  return null;
 }

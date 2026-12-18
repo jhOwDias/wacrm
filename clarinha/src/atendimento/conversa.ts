@@ -8,7 +8,7 @@ import { M } from './modelos.ts';
 import { enfileirar } from './fila.ts';
 import { encaminhar, type PedidoEncaminhamento } from './encaminhamento.ts';
 import { classificarIntencao, detectarGatilhos, equipeInformada, extrairIdentificador, extrairNome, type GatilhoHumano } from './classificador.ts';
-import { buscar, conferirCpfPeloCrm, conferirResposta, proximaVerificacao, salvarVinculoCrm, telefoneConfere } from './identificacao.ts';
+import { buscar, conferirCpf, conferirResposta, processoDoCliente, proximaVerificacao, rotaDoCaso, salvarVinculoCrm, telefoneConfere } from './identificacao.ts';
 import { decidirAndamento } from './andamentos.ts';
 import { liberarAvisosPendentes, registrarConfirmacaoRecebimento, respostaAgenda } from './agenda.ts';
 import { registrarRecebimento } from './documentos.ts';
@@ -39,10 +39,17 @@ export interface ResultadoAtendimento {
 interface Dados {
   candidato?: string;
   usados?: string[];
-  pedido?: 'nome' | 'cpf';
-  /** Verificação pelo contato do CRM: o que ainda falta conferir. */
-  faltam?: ('nome' | 'cpf')[];
-  modo?: 'crm';
+  /** 'segundo' = número do processo ou CPF (o que o cliente tiver). */
+  pedido?: 'nome' | 'cpf' | 'segundo';
+  /** Celular sem vínculo: nome completo + (número do processo ou CPF conferível). O que ainda falta. */
+  faltam?: ('nome' | 'segundo')[];
+  modo?: 'sem_vinculo';
+  /** CPF conferido no contato do CRM: só então o celular fica vinculado ao cliente. */
+  cpfCrm?: boolean;
+  /** O que o cliente pediu antes de se identificar (ex.: andamento): respondido logo após a confirmação. */
+  pedidoInicial?: string;
+  /** Equipe do caso achado na busca (mesmo antes de confirmar): evita perguntar a equipe ao cliente. */
+  rotaCaso?: { setorId: string | null; rota: string | null } | null;
   origem?: string;
   identificador?: { tipo: string; mascarado: string };
   motivoPendente?: string;
@@ -197,6 +204,9 @@ class Contexto {
 
   /** Para rotear sem dados do caso: pergunta a equipe habitual uma única vez. */
   private async rotearPelaEquipe(motivo: string, verificacao: string, proximoPasso: string, assunto: string) {
+    // Caso já localizado na busca: a equipe sai do próprio processo, sem perguntar.
+    const caso = this.dados.rotaCaso;
+    if (caso && !this.dados.equipe) return this.encaminhar(motivo, verificacao, proximoPasso, assunto, { setorId: caso.setorId, rota: caso.rota });
     if (this.dados.equipe || this.dados.perguntouEquipe) {
       return this.encaminhar(motivo, verificacao, proximoPasso, assunto, { setorId: null, rota: this.dados.equipe ?? 'triagem' });
     }
@@ -295,6 +305,7 @@ class Contexto {
     const id = extrairIdentificador(texto);
     if (id && id.tipo !== 'nome') return this.identificador(texto);
     if (['cliente_existente', 'andamento', 'agenda', 'documentos'].includes(intencao) || (this.estado === 'aguardando_tipo' && intencao !== 'indefinida')) {
+      if (['andamento', 'agenda', 'documentos'].includes(intencao)) this.dados.pedidoInicial = intencao;
       this.estado = 'aguardando_identificador';
       return this.responder(M.pedirIdentificador());
     }
@@ -342,30 +353,27 @@ class Contexto {
       return this.rotearPelaEquipe('Cadastro ambíguo: não foi possível identificar o cliente com segurança.', this.dados.verificacaoPendente,
         'Identificar o cliente correto e contatar pelo WhatsApp do setor.', 'cadastro');
     }
+    this.dados.rotaCaso = await rotaDoCaso(this.c, r.clienteId!, r.processoId ?? null);
     const tel = await telefoneConfere(this.c, r.clienteId!, this.telefone);
-    if (tel !== 'confere' && this.m.contatoCrm?.cpf) {
-      // Celular sem vínculo local, mas o contato do CRM deste celular tem CPF: confere nome completo + CPF.
-      const faltam: ('nome' | 'cpf')[] = [];
-      if (!(id.tipo === 'nome' || nomeJunto)) faltam.push('nome');
-      let usados = [id.tipo === 'nome' || nomeJunto ? 'nome' : id.tipo === 'cpf' ? 'cpf' : 'processo'];
+    if (tel !== 'confere') {
+      // Celular sem vínculo, ou outro celular do cliente (o Astrea não tem celular nem CPF): nome completo + número do processo, ou CPF conferível.
+      const temNome = id.tipo === 'nome' || !!nomeJunto;
+      let segundo: 'processo' | 'cpf' | null = id.tipo === 'processo' || id.tipo === 'referencia_admin' ? 'processo' : null;
       if (cpfJunto) {
-        if (!(await conferirCpfPeloCrm(this.c, r.clienteId!, cpfJunto, this.m.contatoCrm))) {
-          this.dados.verificacaoPendente = 'CPF informado não confere com o contato do CRM deste celular. Nenhum dado revelado.';
+        const cpf = await conferirCpf(this.c, this.amb.pimentaCpf, r.clienteId!, cpfJunto, this.m.contatoCrm ?? null);
+        if (cpf.resultado === 'diverge') {
+          this.dados.verificacaoPendente = 'CPF informado não confere com o cadastro. Nenhum dado revelado.';
           return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
         }
-        usados = [...usados, 'cpf'];
-      } else faltam.push('cpf');
-      this.dados = { ...this.dados, candidato: r.clienteId, usados, modo: 'crm', faltam, origem: r.processoId ? `processo:${r.processoId}` : 'busca' };
+        if (cpf.resultado === 'confere') { segundo = 'cpf'; this.dados.cpfCrm = cpf.fonte === 'crm'; }
+      }
+      const usados = [...(temNome ? ['nome'] : []), ...(segundo ? [segundo] : [])];
+      const faltam: ('nome' | 'segundo')[] = [...(temNome ? [] : ['nome' as const]), ...(segundo ? [] : ['segundo' as const])];
+      this.dados = { ...this.dados, candidato: r.clienteId, usados, modo: 'sem_vinculo', faltam, origem: r.processoId ? `processo:${r.processoId}` : 'busca' };
       if (!faltam.length) return this.verificando('', true);
       this.estado = 'verificando';
       this.dados.pedido = faltam[0];
-      return this.responder(faltam[0] === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
-    }
-    if (tel !== 'confere') {
-      this.dados.verificacaoPendente = tel === 'diverge'
-        ? `Cadastro localizado por ${r.campo}, mas o telefone do remetente não confere com o cadastrado. Nenhum dado revelado.`
-        : `Cadastro localizado por ${r.campo}, sem telefone verificado e sem CPF no contato do CRM. Nenhum dado revelado.`;
-      return this.rotearPelaEquipe('Telefone divergente ou ausente no cadastro.', this.dados.verificacaoPendente, 'Confirmar a identidade e atualizar o contato.', 'cadastro');
+      return this.responder(faltam[0] === 'nome' ? M.pedirNomeCompleto() : M.pedirProcessoOuCpf());
     }
     const usados = [id.tipo === 'nome' ? 'nome' : id.tipo === 'cpf' ? 'cpf' : 'processo', 'telefone'];
     const prox = await proximaVerificacao(this.c, r.clienteId!, usados);
@@ -382,39 +390,46 @@ class Contexto {
     const cand = this.dados.candidato;
     const pedido = this.dados.pedido;
     if (!cand || (!pedido && !jaConferido)) { this.estado = 'aguardando_identificador'; return this.responder(M.pedirIdentificador()); }
-    if (!jaConferido && this.dados.modo === 'crm') {
-      const ok = pedido === 'cpf'
-        ? await conferirCpfPeloCrm(this.c, cand, texto, this.m.contatoCrm ?? null)
-        : await conferirResposta(this.c, this.amb.pimentaCpf, cand, 'nome', texto);
+    if (!jaConferido && this.dados.modo === 'sem_vinculo') {
+      let ok = false;
+      if (pedido === 'nome') ok = await conferirResposta(this.c, this.amb.pimentaCpf, cand, 'nome', texto);
+      else {
+        const pid = await processoDoCliente(this.c, cand, texto);
+        if (pid) { ok = true; this.dados.origem = `processo:${pid}`; }
+        else {
+          const cpf = cpfValido(apenasDigitos(texto)) ? await conferirCpf(this.c, this.amb.pimentaCpf, cand, texto, this.m.contatoCrm ?? null) : null;
+          if (cpf?.resultado === 'confere') { ok = true; this.dados.cpfCrm = cpf.fonte === 'crm'; }
+        }
+      }
       if (!ok) {
         this.tentativas++;
         if (this.tentativas >= this.op.max_tentativas_verificacao) {
-          this.dados.verificacaoPendente = 'Nome ou CPF não conferiu (CPF conferido no contato do CRM) após o limite de tentativas. Nenhum dado revelado.';
+          this.dados.verificacaoPendente = 'Nome completo ou número do processo não conferiu após o limite de tentativas. Nenhum dado revelado.';
           this.dados.candidato = undefined; this.dados.modo = undefined; this.dados.faltam = undefined;
           return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
         }
-        return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : 'Não consegui confirmar. Você pode enviar o CPF novamente?');
+        return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : 'Não consegui confirmar. Você pode enviar o número do processo novamente?');
       }
-      this.dados.usados = [...(this.dados.usados ?? []), pedido!];
+      this.dados.usados = [...(this.dados.usados ?? []), pedido === 'nome' ? 'nome' : this.dados.origem?.startsWith('processo:') ? 'processo' : 'cpf'];
       this.dados.faltam = (this.dados.faltam ?? []).filter((x) => x !== pedido);
       if (this.dados.faltam.length) {
         this.dados.pedido = this.dados.faltam[0];
-        return this.responder(this.dados.pedido === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
+        return this.responder(this.dados.pedido === 'nome' ? M.pedirNomeCompleto() : M.pedirProcessoOuCpf());
       }
       jaConferido = true;
     }
     if (jaConferido) {
-      // Nome do Astrea + CPF do contato do CRM conferidos: guarda o vínculo para as próximas conversas.
-      await salvarVinculoCrm(this.c, this.amb.pimentaCpf, cand, this.telefone, this.m.contatoCrm?.cpf ?? null);
-      this.dados.modo = undefined; this.dados.faltam = undefined;
-      return this.identidadeConfirmada(cand, 'crm');
+      // CPF conferido no contato do CRM: guarda o vínculo do celular. Processo + nome vale só para esta conversa.
+      if (this.dados.cpfCrm) await salvarVinculoCrm(this.c, this.amb.pimentaCpf, cand, this.telefone, this.m.contatoCrm?.cpf ?? null);
+      this.dados.modo = undefined; this.dados.faltam = undefined; this.dados.cpfCrm = undefined;
+      return this.identidadeConfirmada(cand, 'sem_vinculo');
     }
     // Verificação vinda de aviso de evento: confere também o telefone.
     if (this.dados.origem === 'evento' && (await telefoneConfere(this.c, cand, this.telefone)) !== 'confere') {
       this.dados.verificacaoPendente = 'Telefone não confere com o cadastro.';
       return this.rotearPelaEquipe('Telefone divergente.', this.dados.verificacaoPendente, 'Confirmar a identidade.', 'cadastro');
     }
-    const ok = await conferirResposta(this.c, this.amb.pimentaCpf, cand, pedido!, texto);
+    const ok = await conferirResposta(this.c, this.amb.pimentaCpf, cand, pedido as 'nome' | 'cpf', texto);
     if (!ok) {
       this.tentativas++;
       if (this.tentativas >= this.op.max_tentativas_verificacao) {
@@ -444,14 +459,12 @@ class Contexto {
     }
     if (origem.startsWith('processo:')) {
       this.processoId = origem.slice(9);
-      this.estado = 'confirmado';
-      return this.responder(M.confirmado());
+      return this.confirmadoComProcesso();
     }
     const procs = (await this.c.query('SELECT processo_id FROM processo_clientes WHERE cliente_id=$1', [cand])).rows;
     if (procs.length === 1) {
       this.processoId = procs[0].processo_id;
-      this.estado = 'confirmado';
-      return this.responder(M.confirmado());
+      return this.confirmadoComProcesso();
     }
     if (!procs.length) {
       return this.encaminhar('Cliente confirmado sem processo vinculado na base.', this.verificacaoTexto(), 'Conferir vínculos no Astrea.', 'cadastro');
@@ -470,8 +483,7 @@ class Contexto {
     )).rows;
     if (r.length === 1) {
       this.processoId = r[0].id;
-      this.estado = 'confirmado';
-      return this.responder(M.confirmado());
+      return this.confirmadoComProcesso();
     }
     this.tentativas++;
     if (this.tentativas >= this.op.max_tentativas_verificacao) {
@@ -501,6 +513,20 @@ class Contexto {
     if (!this.confirmadoEm || !this.clienteId) { this.estado = 'aguardando_identificador'; return this.responder(M.pedirIdentificador()); }
     const intencao = this.m.temMidia ? 'documento_enviado' : classificarIntencao(texto);
     if (!this.processoId && intencao !== 'nova_consulta') { this.estado = 'escolhendo_processo'; return this.responder(M.pedirReferenciaProcesso()); }
+    return this.atender(intencao);
+  }
+
+  /** Depois de confirmar: se o cliente já tinha pedido o andamento (ou agenda/documentos), responde direto. */
+  private async confirmadoComProcesso() {
+    this.estado = 'confirmado';
+    const pedido = this.dados.pedidoInicial;
+    this.dados.pedidoInicial = undefined;
+    if (!pedido) return this.responder(M.confirmado());
+    await this.responder(M.cadastroConfirmado());
+    return this.atender(pedido);
+  }
+
+  private async atender(intencao: string) {
     switch (intencao) {
       case 'andamento': {
         const ult = this.dados.ultimoInformado?.[this.processoId!] ?? null;
@@ -526,7 +552,7 @@ class Contexto {
         return this.responder(M.documentoRecebido());
       }
       case 'confirmacao': {
-        const n = await registrarConfirmacaoRecebimento(this.c, this.clienteId);
+        const n = await registrarConfirmacaoRecebimento(this.c, this.clienteId!);
         if (n) return this.responder(M.recebimentoConfirmado());
         return this.responder('Certo. Posso ajudar com o andamento do processo, audiências ou perícias e documentos pendentes.');
       }
