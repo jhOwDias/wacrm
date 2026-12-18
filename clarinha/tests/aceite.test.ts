@@ -18,7 +18,7 @@ import { assumirProtocolo } from '../src/atendimento/encaminhamento.ts';
 import { TransporteFicticio } from '../src/integracoes/transporte.ts';
 import { FonteFicticia, dadosFicticios } from '../src/integracoes/ficticio.ts';
 import { ErroFonte, type Fonte } from '../src/integracoes/astrea.ts';
-import { sincronizar } from '../src/integracoes/sincronizacao.ts';
+import { sincronizar, reavaliarEncerramento } from '../src/integracoes/sincronizacao.ts';
 import { ClienteCrm } from '../src/integracoes/crm.ts';
 import { ReceptorCrm } from '../src/integracoes/recepcao.ts';
 import { TransporteCrm } from '../src/integracoes/transporte.ts';
@@ -220,6 +220,31 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     assert.equal(r[0].respostas[0], M.pedirNomeCompleto());
     assert.equal(r[1].estado, 'confirmado');
     assert.equal((await db.query(`SELECT count(*) n FROM contatos WHERE telefone_e164='+5567900000072'`)).rows[0].n, '0', 'processo + nome não vincula o celular');
+  });
+  it('processo suspenso de cliente confirmado: encaminha à equipe da área, sem dizer que vai conferir o cadastro', async () => {
+    const pid = (await db.query(`SELECT id FROM processos WHERE numero='00077775520255240004'`)).rows[0].id;
+    await db.query(`UPDATE processos SET automacao_suspensa=true, setor_id=NULL WHERE id=$1`, [pid]);
+    const r = await falarCrm('+5567900000078', null, 'Oi, quero saber sobre meu processo', 'Lúcia Rocha Campos', '0007777-55.2025.5.24.0004');
+    const txt = todas(r);
+    assert.match(txt, /cadastro confirmado/);
+    assert.doesNotMatch(txt, /conferir o cadastro/);
+    const p = (await db.query(`SELECT rota_chave, setor_id FROM protocolos WHERE telefone_e164='+5567900000078'`)).rows[0];
+    assert.ok(p.setor_id || p.rota_chave === 'trabalhista', JSON.stringify(p));
+    await db.query(`UPDATE processos SET automacao_suspensa=false WHERE id=$1`, [pid]);
+  });
+  it('reavaliação de encerramento: "Verificar arquivamento" no último andamento libera; extinção mantém', async () => {
+    const pid = (await db.query(`SELECT id FROM processos WHERE numero='00077775520255240004'`)).rows[0].id;
+    const add = (txt: string, d: string) => db.query(`INSERT INTO andamentos (processo_id, origem_id, fonte_registro, texto, categorias, data_publicacao) VALUES ($1,$2,$2,$3,'{}',$4)`, [pid, `t:${Math.random()}`, txt, d]);
+    await db.query(`UPDATE processos SET automacao_suspensa=true WHERE id=$1`, [pid]);
+    await db.query(`INSERT INTO pendencias (tipo, descricao, referencia) VALUES ('processo_encerramento','x',$1)`, [`processo:${pid}`]);
+    await add('Verificar arquivamento', '2099-01-01');
+    assert.equal(await reavaliarEncerramento(db, pid), 'liberado');
+    assert.equal((await db.query(`SELECT automacao_suspensa FROM processos WHERE id=$1`, [pid])).rows[0].automacao_suspensa, false);
+    await add('Extinção do processo sem resolução do mérito.', '2099-02-01');
+    assert.equal(await reavaliarEncerramento(db, pid), 'suspenso');
+    await db.query(`UPDATE processos SET automacao_suspensa=false WHERE id=$1`, [pid]);
+    await db.query(`DELETE FROM andamentos WHERE processo_id=$1 AND data_publicacao >= '2099-01-01'`, [pid]);
+    await db.query(`UPDATE pendencias SET status='resolvida' WHERE referencia=$1`, [`processo:${pid}`]);
   });
   it('quer saber do processo: depois de confirmar já responde o andamento, sem perguntar de novo', async () => {
     const r = await falarCrm('+5567900000076', null, 'Oi, quero saber sobre meu processo', 'Lúcia Rocha Campos', '0007777-55.2025.5.24.0004');

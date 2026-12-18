@@ -196,10 +196,16 @@ class Contexto {
   }
 
   async encaminhar(motivo: string, verificacao: string, proximoPasso: string, assunto: string, opcoes: { rota?: string | null; setorId?: string | null; textoAntes?: string; nomeExibicao?: string } = {}) {
-    const setorId = opcoes.setorId !== undefined ? opcoes.setorId : await this.setorDoCaso();
+    let setorId = opcoes.setorId !== undefined ? opcoes.setorId : await this.setorDoCaso();
+    let rota = opcoes.rota ?? this.dados.equipe ?? null;
+    // Cliente confirmado e processo sem setor gravado: a equipe sai da área do processo, sem perguntar.
+    if (!setorId && !rota && this.confirmadoEm && this.clienteId) {
+      const caso = await rotaDoCaso(this.c, this.clienteId, this.processoId);
+      if (caso) { setorId = caso.setorId; rota = caso.rota; }
+    }
     const pedido: PedidoEncaminhamento = {
       conversaId: this.cv.id, telefone: this.telefone, clienteId: this.confirmadoEm ? this.clienteId : null,
-      processoId: this.confirmadoEm ? this.processoId : null, setorId, rotaChave: opcoes.rota ?? this.dados.equipe ?? null,
+      processoId: this.confirmadoEm ? this.processoId : null, setorId, rotaChave: rota,
       motivo, verificacao, nomeExibicao: (await this.nomeConfirmado()) ?? opcoes.nomeExibicao ?? this.nomeExibicao(), proximoPasso, assuntoChave: assunto,
     };
     if (opcoes.textoAntes) await this.responder(opcoes.textoAntes);

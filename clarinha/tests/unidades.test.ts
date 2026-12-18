@@ -48,6 +48,8 @@ describe('Classificação de publicações', () => {
   });
   it('arquivamento, extinção e desistência suspendem', () => {
     for (const t of ['Processo arquivado.', 'Extinção do processo sem resolução.', 'Homologo a desistência.']) assert.ok(classificarAtos(t).includes('encerramento'), t);
+    for (const t of ['Verificar arquivamento', 'Verificar se houve arquivamento do processo', 'Processo desarquivado.', 'Desarquivamento requerido'])
+      assert.ok(!classificarAtos(t).includes('encerramento'), t);
   });
   it('documento só quando o ato manda o cliente apresentar', () => {
     assert.deepEqual(documentosExigidos('Intime-se a parte autora para juntar comprovante de residência e CTPS.'), ['comprovante de residência atualizado', 'carteira de trabalho (CTPS)']);

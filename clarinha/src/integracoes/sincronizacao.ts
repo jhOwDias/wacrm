@@ -253,10 +253,8 @@ async function sincronizarAndamentos(
            a.date ? a.date.slice(0, 10) : null, inicial],
         );
         if (!ins.rowCount) return; // já conhecido: sem duplicar
-        if (categorias.includes('encerramento')) {
-          await c.query(`UPDATE processos SET automacao_suspensa=true WHERE id=$1`, [p.id]);
-          await criarPendencia(c, 'processo_encerramento', 'Andamento indica arquivamento, extinção ou desistência: avisos suspensos, revisão humana.', `processo:${p.id}`, 'alta');
-        }
+        // Na importação inicial todo o histórico chega de uma vez: só o último andamento decide (abaixo).
+        if (!inicial && categorias.includes('encerramento')) await suspenderPorEncerramento(c, p.id);
         if (!inicial) {
           await tratarDocumentosDoAndamento(c, amb, op, { id: ins.rows[0].id, processo_id: p.id, texto, categorias, fonte_registro: `astrea:hist:${a.id}` });
         }
@@ -268,6 +266,31 @@ async function sincronizarAndamentos(
     cursor = pg.nextCursor;
   }
   await db.query('UPDATE processos SET andamentos_lidos_ate=$2 WHERE id=$1', [p.id, inicio]);
+  if (inicial) await transacao(db, (c) => reavaliarEncerramento(c, p.id));
+}
+
+async function suspenderPorEncerramento(c: Executor, processoId: string): Promise<void> {
+  await c.query(`UPDATE processos SET automacao_suspensa=true WHERE id=$1`, [processoId]);
+  await criarPendencia(c, 'processo_encerramento', 'Andamento indica arquivamento, extinção ou desistência: avisos suspensos, revisão humana.', `processo:${processoId}`, 'alta');
+}
+
+/**
+ * Decide a suspensão por encerramento pelo ÚLTIMO andamento do processo (regras atuais de classificação).
+ * Só desfaz suspensões feitas por esta regra (pendência processo_encerramento aberta); suspensão manual fica.
+ */
+export async function reavaliarEncerramento(c: Executor, processoId: string): Promise<'suspenso' | 'liberado' | 'sem_mudanca'> {
+  const ult = (await c.query(
+    `SELECT texto FROM andamentos WHERE processo_id=$1 ORDER BY data_publicacao DESC NULLS LAST, detectado_em DESC LIMIT 1`, [processoId],
+  )).rows[0];
+  const encerrado = !!ult && classificarAtos(ult.texto).includes('encerramento');
+  if (encerrado) { await suspenderPorEncerramento(c, processoId); return 'suspenso'; }
+  const pend = await c.query(
+    `UPDATE pendencias SET status='resolvida', resolvido_em=now(), resolvido_por='reavaliacao'
+     WHERE tipo='processo_encerramento' AND referencia=$1 AND status='aberta' RETURNING id`, [`processo:${processoId}`],
+  );
+  if (!pend.rowCount) return 'sem_mudanca';
+  await c.query(`UPDATE processos SET automacao_suspensa=false WHERE id=$1 AND status='ativo'`, [processoId]);
+  return 'liberado';
 }
 
 export function compromissoParaEvento(cp: CompromissoAstrea, processoId: string, fuso: string): Parameters<typeof processarEvento>[3] | null {

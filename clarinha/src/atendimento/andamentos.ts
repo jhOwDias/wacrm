@@ -36,6 +36,11 @@ export function classificarAtos(texto: string): Categoria[] {
   const tp = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const cats = new Set<Categoria>();
   for (const [cat, re] of REGRAS) if (re.test(tp) || re.test(t)) cats.add(cat);
+  // Tarefa interna ("Verificar arquivamento") e desarquivamento não encerram o processo.
+  if (cats.has('encerramento')) {
+    const limpo = t.replace(/desarquiv\w*/g, ' ').replace(/verificar (o |se houve )?(arquivamento|arquivad\w*|extin\w*)/g, ' ');
+    if (!/arquivad|arquivamento|extin[cç]ao|extint|desistencia/.test(limpo)) cats.delete('encerramento');
+  }
   if (!cats.size) cats.add('outro');
   return [...cats];
 }

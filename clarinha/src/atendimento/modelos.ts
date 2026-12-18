@@ -22,6 +22,8 @@ export const M = {
     'Para encaminhar ao lugar certo, qual equipe costuma atender você? Trabalhista, Cível, Previdenciário judicial ou Previdenciário administrativo (INSS)?',
   encaminhadoSetor: (nomeSetor: string, whatsapp: string) =>
     `Vou encaminhar seu atendimento ao ${nomeSetor}. A equipe vai falar com você pelo WhatsApp ${telefoneExibicao(whatsapp)}. Você não precisa repetir sua dúvida.`,
+  encaminhadoParaRevisao: () =>
+    'Vou pedir para a equipe responsável revisar o seu processo e falar com você. Você não precisa repetir sua dúvida.',
   encaminhadoSemDestino: () =>
     'Registrei seu pedido para a equipe identificar quem acompanha o atendimento. Vamos precisar conferir o cadastro antes de passar informações.',
   cadastroNaoLocalizado: () =>

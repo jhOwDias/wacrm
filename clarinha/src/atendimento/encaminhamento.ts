@@ -79,7 +79,7 @@ export async function encaminhar(c: Executor, amb: Ambiente, op: Operacao, p: Pe
 
   const textoCliente = temDestino
     ? p.textoCliente ?? M.encaminhadoSetor(setor!.nome, setor!.whatsapp_e164!)
-    : M.encaminhadoSemDestino();
+    : p.clienteId ? M.encaminhadoParaRevisao() : M.encaminhadoSemDestino();
 
   await enfileirar(c, amb, {
     finalidade: 'aviso_encaminhamento', destinatarioTipo: 'cliente', destinatario: p.telefone,

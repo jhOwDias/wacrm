@@ -7,6 +7,7 @@
  *   node src/cli.ts gerar-segredos                          -> imprime segredos fortes para o .env
  *   node src/cli.ts simular --telefone +5567900000001 "texto"  (somente Dry Run)
  *   node src/cli.ts testar-envio --numero 5567...           -> 1 mensagem real, só para CLARINHA_NUMERO_TESTE
+ *   node src/cli.ts reavaliar-encerramentos                  -> refaz a suspensão por encerramento pelo último andamento
  */
 import { randomBytes } from 'node:crypto';
 import { criarPool, migrar } from './nucleo/db.ts';
@@ -16,6 +17,8 @@ import { semearFicticio, cadastrarDestinos } from './integracoes/ficticio.ts';
 import { receberMensagem } from './atendimento/conversa.ts';
 import { ClienteCrm } from './integracoes/crm.ts';
 import { apenasDigitos } from './nucleo/texto.ts';
+import { transacao } from './nucleo/db.ts';
+import { reavaliarEncerramento } from './integracoes/sincronizacao.ts';
 
 const [cmd, ...resto] = process.argv.slice(2);
 const arg = (n: string) => { const i = resto.indexOf(`--${n}`); return i >= 0 ? resto[i + 1] : undefined; };
@@ -78,8 +81,18 @@ try {
       console.log(`Enviado pelo setor "${canal.nome}". Conversa: ${r.conversa_id ?? '?'}`);
       break;
     }
+    case 'reavaliar-encerramentos': {
+      // Processos suspensos pela regra de encerramento: decide de novo só pelo último andamento.
+      const ids = (await db.query(
+        `SELECT DISTINCT substr(referencia, 10) AS id FROM pendencias WHERE tipo='processo_encerramento' AND status='aberta' AND referencia LIKE 'processo:%'`,
+      )).rows.map((r: { id: string }) => r.id);
+      const total = { suspenso: 0, liberado: 0, sem_mudanca: 0 };
+      for (const id of ids) total[await transacao(db, (c) => reavaliarEncerramento(c, id))]++;
+      console.log(`Reavaliados ${ids.length}: continuam suspensos ${total.suspenso}, liberados ${total.liberado}.`);
+      break;
+    }
     default:
-      console.log('Comandos: migrar | destinos | semear-ficticio | criar-admin --email X | ingresso --email X | gerar-segredos | simular --telefone T "texto" | testar-envio --numero N');
+      console.log('Comandos: migrar | destinos | semear-ficticio | criar-admin --email X | ingresso --email X | gerar-segredos | simular --telefone T "texto" | testar-envio --numero N | reavaliar-encerramentos');
   }
 } catch (e) {
   console.error('Erro:', e instanceof Error ? e.message : e);
