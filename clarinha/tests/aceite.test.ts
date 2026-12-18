@@ -468,8 +468,11 @@ describe('Valor, sentença, encerramento ou cliente confuso', () => {
   it('processo encerrado/arquivado: revisão humana', async () => {
     const rs = await falar(db, amb, TEL.roberto, 'Tenho processo', '862.883.667-57', 'Roberto Nunes Prado', 'andamento?');
     const txt = rs.at(-1)!.respostas.join(' ');
-    assert.match(txt, /Vou encaminhar/);
-    // Decisão do escritório (18/12/2026): informa a fase, nunca valores nem o teor da decisão.
+    // Decisão do escritório (18/12/2026): informa a fase, nunca valores nem o teor da decisão,
+    // e não repete o aviso "Vou encaminhar…" depois da fase; o setor recebe o protocolo.
+    assert.match(txt, /equipe do setor vai falar com você/);
+    assert.doesNotMatch(txt, /Vou encaminhar/);
+    assert.ok((await db.query(`SELECT 1 FROM protocolos WHERE telefone_e164=$1`, [TEL.roberto])).rowCount);
     assert.doesNotMatch(txt, /R\$|valor|procedente|deferi/i);
   });
   it('pedido de PIX ou senha: encaminha imediatamente', async () => {

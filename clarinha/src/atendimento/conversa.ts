@@ -212,6 +212,8 @@ class Contexto {
       conversaId: this.cv.id, telefone: this.telefone, clienteId: this.confirmadoEm ? this.clienteId : null,
       processoId: this.confirmadoEm ? this.processoId : null, setorId, rotaChave: rota,
       motivo, verificacao, nomeExibicao: (await this.nomeConfirmado()) ?? opcoes.nomeExibicao ?? this.nomeExibicao(), proximoPasso, assuntoChave: assunto,
+      // A mensagem de fase já diz que a equipe vai falar com o cliente: sem aviso repetido.
+      semAvisoCliente: !!opcoes.textoAntes,
     };
     if (opcoes.textoAntes) await this.responder(opcoes.textoAntes);
     const r = await encaminhar(this.c, this.amb, this.op, pedido, this.m.texto);

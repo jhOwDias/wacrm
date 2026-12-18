@@ -20,6 +20,8 @@ export interface PedidoEncaminhamento {
   proximoPasso: string;
   assuntoChave: string;
   textoCliente?: string;
+  /** O cliente já foi avisado na mesma resposta (ex.: fase do processo): não manda o aviso de encaminhamento. */
+  semAvisoCliente?: boolean;
 }
 
 export interface ResultadoEncaminhamento {
@@ -77,15 +79,19 @@ export async function encaminhar(c: Executor, amb: Ambiente, op: Operacao, p: Pe
   )).rows[0];
   const numero = Number(prot.numero);
 
+  // Quando a Clarinha já disse ao cliente a fase do processo e que a equipe vai falar com ele (semAvisoCliente),
+  // não repete o aviso "Vou encaminhar seu atendimento ao setor…" (decisão do escritório, 18/12/2026).
   const textoCliente = temDestino
-    ? p.textoCliente ?? M.encaminhadoSetor(setor!.nome, setor!.whatsapp_e164!)
+    ? (p.semAvisoCliente ? null : p.textoCliente ?? M.encaminhadoSetor(setor!.nome, setor!.whatsapp_e164!))
     : p.clienteId ? M.encaminhadoParaRevisao() : M.encaminhadoSemDestino();
 
-  await enfileirar(c, amb, {
-    finalidade: 'aviso_encaminhamento', destinatarioTipo: 'cliente', destinatario: p.telefone,
-    protocoloId: prot.id, conversaId: p.conversaId, texto: textoCliente,
-    chave: `protocolo:${prot.id}`, motivo: `encaminhamento: ${p.motivo}`,
-  }, op);
+  if (textoCliente) {
+    await enfileirar(c, amb, {
+      finalidade: 'aviso_encaminhamento', destinatarioTipo: 'cliente', destinatario: p.telefone,
+      protocoloId: prot.id, conversaId: p.conversaId, texto: textoCliente,
+      chave: `protocolo:${prot.id}`, motivo: `encaminhamento: ${p.motivo}`,
+    }, op);
+  }
 
   if (temDestino) {
     await enfileirar(c, amb, {
