@@ -481,7 +481,15 @@ class Contexto {
   }
 
   private async equipe(texto: string) {
-    const rota = equipeInformada(texto) ?? 'triagem';
+    const informada = equipeInformada(texto);
+    // Número do processo ou CPF no lugar da equipe: é um identificador, não "não sei a equipe".
+    const id = informada ? null : extrairIdentificador(texto);
+    if (id && id.tipo !== 'nome') {
+      this.dados.motivoPendente = undefined;
+      this.estado = 'aguardando_identificador';
+      return this.identificador(texto);
+    }
+    const rota = informada ?? 'triagem';
     this.dados.equipe = rota;
     const pend = this.dados.motivoPendente ? JSON.parse(this.dados.motivoPendente) : null;
     this.dados.motivoPendente = undefined;

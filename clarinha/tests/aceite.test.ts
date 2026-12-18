@@ -273,6 +273,14 @@ describe('Telefone divergente, homônimo, terceiro e múltiplos casos', () => {
     const ok = await falar(db, amb, TEL.carla, '0003333-33.2025.8.12.0002', 'qual o andamento?');
     assert.equal(ok[1].respostas[0], 'Seu processo está aguardando a análise do juiz.');
   });
+  it('número do processo enviado quando ela pergunta a equipe: busca o processo, não vira triagem', async () => {
+    const rs = await falar(db, amb, '+5567900000079', 'Tenho processo', 'Maria Aparecida Souza', '0001234-56.2025.5.24.0001');
+    assert.equal(rs[1].estado, 'aguardando_equipe');
+    assert.doesNotMatch(semRoteamento(todas(rs)), proibido);
+    const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164='+5567900000079'`)).rows[0];
+    assert.match(p.verificacao, /processo/);
+    assert.equal(p.cliente_id, null);
+  });
   it('limita tentativas de verificação', async () => {
     const rs = await falar(db, amb, TEL.maria, 'Tenho processo', '111.444.777-35', 'Maria Errada', 'Maria Errada Dois', 'Maria Errada Tres');
     assert.ok(rs.some((r) => r.estado === 'aguardando_equipe' || r.estado === 'encaminhado'));
