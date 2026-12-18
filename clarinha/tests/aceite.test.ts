@@ -202,7 +202,7 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     const r = await falarCrm(tel, LUCIA, 'Oi', 'Já sou cliente', 'Lúcia Rocha Campos', '042.520.110-43');
     assert.equal(r[1].respostas[0], M.pedirIdentificador());
     assert.match(r[1].respostas[0], /nome completo e seu CPF/);
-    assert.equal(r[2].respostas[0], M.pedirProcessoOuCpf());
+    assert.equal(r[2].respostas[0], M.pedirCpf());
     assert.equal(r[3].estado, 'confirmado');
     assert.equal(r[3].respostas[0], M.confirmado());
     const ct = (await db.query(`SELECT origem, verificado FROM contatos WHERE telefone_e164=$1`, [tel])).rows[0];
@@ -247,12 +247,23 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     assert.match(todas(r), /Seu processo teve movimentação em 24\/08\/2099: o processo está suspenso/);
     await db.query(`DELETE FROM andamentos WHERE origem_id='t:sobrest'`);
   });
-  it('só o nome completo do cliente na primeira mensagem já inicia a identificação; CPF sem conferência pede o processo', async () => {
+  it('nome completo + CPF: o primeiro CPF é aceito e guardado; depois só o mesmo CPF confirma', async () => {
     await db.query(`UPDATE clientes SET cpf_hash=NULL, cpf_final=NULL WHERE nome_normalizado='lucia rocha campos'`);
     const r = await falarCrm('+5567900000080', null, 'Lúcia Rocha Campos', '529.982.247-25');
-    assert.equal(r[0].respostas[0], M.pedirProcessoOuCpf());
-    assert.equal(r[1].respostas[0], M.cpfSemConferenciaPedirProcesso());
-    assert.equal(r[1].estado, 'verificando');
+    assert.equal(r[0].respostas[0], M.pedirCpf());
+    assert.equal(r[1].estado, 'confirmado');
+    const cl = (await db.query(`SELECT cpf_hash, cpf_final FROM clientes WHERE nome_normalizado='lucia rocha campos'`)).rows[0];
+    assert.ok(cl.cpf_hash && cl.cpf_final === '25');
+    const outro = await falarCrm('+5567900000081', null, 'Lúcia Rocha Campos', '111.444.777-35', '111.444.777-35', '111.444.777-35');
+    assert.ok(outro.every((x) => x.estado !== 'confirmado'));
+    await db.query(`UPDATE clientes SET cpf_hash=NULL, cpf_final=NULL WHERE nome_normalizado='lucia rocha campos'`);
+  });
+  it('nome não achado: pede o número do processo e confirma com processo + CPF', async () => {
+    const r = await falarCrm('+5567900000082', null, 'Quero saber do meu processo', 'Lucia Rocha Kampos', '0007777-55.2025.5.24.0004', '529.982.247-25');
+    assert.equal(r[1].respostas[0], M.nomeNaoEncontradoPedirProcesso());
+    assert.equal(r[2].respostas[0], M.pedirCpf());
+    assert.equal(r[3].estado, 'confirmado');
+    await db.query(`UPDATE clientes SET cpf_hash=NULL, cpf_final=NULL WHERE nome_normalizado='lucia rocha campos'`);
   });
   it('reavaliação de encerramento: "Verificar arquivamento" no último andamento libera; extinção mantém', async () => {
     const pid = (await db.query(`SELECT id FROM processos WHERE numero='00077775520255240004'`)).rows[0].id;
@@ -271,7 +282,7 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
   it('quer saber do processo: depois de confirmar já responde o andamento, sem perguntar de novo', async () => {
     const r = await falarCrm('+5567900000076', null, 'Oi, quero saber sobre meu processo', 'Lúcia Rocha Campos', '0007777-55.2025.5.24.0004');
     assert.equal(r[0].respostas[0], M.pedirIdentificador());
-    assert.equal(r[1].respostas[0], M.pedirProcessoOuCpf());
+    assert.equal(r[1].respostas[0], M.pedirCpf());
     assert.equal(r[2].estado, 'confirmado');
     assert.equal(r[2].respostas[0], M.cadastroConfirmado());
     assert.ok(r[2].respostas.length >= 2 || r[2].estado !== 'confirmado', 'responde o andamento na mesma vez');
@@ -296,14 +307,14 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
   it('sem CPF no contato do CRM: não revela nada e encaminha', async () => {
     const r = await falarCrm('+5567900000075', { nome: LUCIA.nome, cpf: null }, 'Já sou cliente', 'Lúcia Rocha Campos');
     assert.notEqual(r[1].estado, 'confirmado');
-    assert.notEqual(r[1].respostas[0], M.pedirCpf());
+    assert.equal(r[1].respostas[0], M.pedirCpf());
   });
 });
 
 describe('Cadastro não localizado', () => {
   before(novo);
   it('avisa o cliente e o setor correto recebe resumo para corrigir o Astrea', async () => {
-    const rs = await falar(db, amb, '+5567900000052', 'Quero saber do meu processo', 'Fulano Inexistente da Silva', 'É trabalhista');
+    const rs = await falar(db, amb, '+5567900000052', 'Quero saber do meu processo', 'Fulano Inexistente da Silva', 'não tenho o número', 'É trabalhista');
     assert.match(todas(rs), /Não localizei seu cadastro/);
     assert.match(todas(rs), /Setor Trabalhista/);
     const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164='+5567900000052'`)).rows[0];
@@ -328,7 +339,7 @@ describe('Cadastro não localizado', () => {
 describe('Sem responsável definido', () => {
   before(novo);
   it('cria pendência de triagem, sem encaminhamento aleatório nem falsa confirmação', async () => {
-    const rs = await falar(db, amb, '+5567900000054', 'Quero saber do meu processo', 'Beltrano Sem Cadastro', 'não sei');
+    const rs = await falar(db, amb, '+5567900000054', 'Quero saber do meu processo', 'Beltrano Sem Cadastro', 'não tenho', 'não sei');
     assert.match(todas(rs), /Registrei seu pedido para a equipe identificar/);
     assert.doesNotMatch(todas(rs), /Vou encaminhar seu atendimento ao/);
     const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164='+5567900000054'`)).rows[0];
@@ -364,7 +375,7 @@ describe('INSS administrativo sem rota', () => {
   before(novo);
   it('gera pendência prioritária sem presumir o Judicial', async () => {
     await db.query(`UPDATE rotas SET setor_id=NULL WHERE chave='previdenciario_administrativo'`);
-    await falar(db, amb, '+5567900000055', 'Quero saber do meu pedido', 'Ciclano Sem Registro', 'É do INSS, administrativo');
+    await falar(db, amb, '+5567900000055', 'Quero saber do meu pedido', 'Ciclano Sem Registro', 'não sei o número', 'É do INSS, administrativo');
     const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164='+5567900000055'`)).rows[0];
     assert.equal(p.rota_chave, 'previdenciario_administrativo');
     assert.equal(p.estado, 'pendente_triagem');
@@ -387,7 +398,7 @@ describe('Telefone divergente, homônimo, terceiro e múltiplos casos', () => {
     assert.doesNotMatch(semRoteamento(todas(rs)), proibido);
   });
   it('homônimo: nenhum dado revelado', async () => {
-    const rs = await falar(db, amb, TEL.jose, 'Tenho processo', 'José da Silva Santos', 'trabalhista');
+    const rs = await falar(db, amb, TEL.jose, 'Tenho processo', 'José da Silva Santos', 'não tenho', 'trabalhista');
     assert.doesNotMatch(semRoteamento(todas(rs)), proibido);
     const p = (await db.query(`SELECT * FROM protocolos WHERE telefone_e164=$1`, [TEL.jose])).rows[0];
     assert.match(p.verificacao, /mais de um cadastro/);
@@ -408,9 +419,9 @@ describe('Telefone divergente, homônimo, terceiro e múltiplos casos', () => {
   });
   it('número do processo enviado quando ela pergunta a equipe: busca o processo, não vira triagem', async () => {
     const rs = await falar(db, amb, '+5567900000079', 'Tenho processo', 'José da Silva Santos', '0001234-56.2025.5.24.0001');
-    const i = rs.findIndex((r) => r.estado === 'aguardando_equipe');
-    assert.ok(i >= 0, 'homônimo: pergunta a equipe');
-    assert.equal(rs[i + 1]?.respostas[0] ?? rs.at(-1)!.respostas[0], M.pedirNomeCompleto());
+    assert.equal(rs[1].respostas[0], M.homonimoPedirProcesso());
+    // Processo de outra pessoa (nome não bate): pede o CPF, não revela nada.
+    assert.equal(rs[2].respostas[0], M.pedirCpf());
     assert.doesNotMatch(semRoteamento(todas(rs)), proibido);
   });
   it('limita tentativas de verificação', async () => {

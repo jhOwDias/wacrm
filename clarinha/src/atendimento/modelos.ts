@@ -7,13 +7,15 @@ import { contarEmojis, telefoneExibicao } from '../nucleo/texto.ts';
 export const M = {
   saudacao: () => 'Olá! Sou a Clarinha. Você já é cliente ou gostaria de falar sobre um novo atendimento?',
   pedirIdentificador: () =>
-    'Para localizar seu processo, você pode me enviar seu nome completo e seu CPF? Se preferir, pode mandar o número do processo.',
+    'Para consultar seu processo, você pode me enviar seu nome completo e seu CPF?',
   identificadorNaoEntendido: () =>
-    'Não consegui entender. Você pode me enviar seu nome completo e seu CPF, ou o número do processo?',
+    'Não consegui entender. Você pode me enviar seu nome completo e seu CPF?',
   pedirNomeCompleto: () => 'Obrigada. Para sua segurança, você pode me confirmar seu nome completo?',
   pedirCpf: () => 'Obrigada. Para sua segurança, você pode me confirmar seu CPF?',
   pedirProcessoOuCpf: () => 'Obrigada. Para sua segurança, você pode me enviar o número do seu processo ou o seu CPF?',
-  cpfSemConferenciaPedirProcesso: () => 'Não consigo conferir pelo CPF. Você pode me enviar o número do seu processo?',
+  cpfNaoConferiu: () => 'Não consegui confirmar. Você pode conferir e enviar o CPF novamente?',
+  nomeNaoEncontradoPedirProcesso: () => 'Não encontrei seu cadastro pelo nome. Você pode me enviar o número do seu processo?',
+  homonimoPedirProcesso: () => 'Encontrei mais de um cadastro com esse nome. Você pode me enviar o número do seu processo?',
   processoNaoConferiu: () => 'Não consegui confirmar com esse número. Você pode conferir e enviar o número do processo de novo?',
   faseProcesso: (frase: string, dataTxt: string | null) =>
     `Sobre o seu processo: ${frase}${dataTxt ? `, conforme registro de ${dataTxt}` : ''}. A equipe do setor vai falar com você para explicar os detalhes e os próximos passos.`,

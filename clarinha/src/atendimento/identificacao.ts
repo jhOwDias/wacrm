@@ -113,6 +113,10 @@ export async function conferirCpf(
 ): Promise<{ resultado: 'confere' | 'diverge' | 'sem_referencia'; fonte?: 'astrea' | 'crm' }> {
   const cl = (await c.query('SELECT nome_normalizado, cpf_hash FROM clientes WHERE id=$1', [clienteId])).rows[0];
   if (!cl) return { resultado: 'sem_referencia' };
+  // O CPF informado é o do contato do CRM deste celular, mas esse contato é outra pessoa: não serve para este cliente.
+  if (contato?.cpf && contato.nome && apenasDigitos(resposta) === contato.cpf && normalizarNome(contato.nome) !== cl.nome_normalizado) {
+    return { resultado: 'diverge', fonte: 'crm' };
+  }
   if (cl.cpf_hash) return { resultado: hashCpf(resposta, pimenta) === cl.cpf_hash ? 'confere' : 'diverge', fonte: 'astrea' };
   if (contato?.cpf && contato.nome && normalizarNome(contato.nome) === cl.nome_normalizado) {
     return { resultado: (await conferirCpfPeloCrm(c, clienteId, resposta, contato)) ? 'confere' : 'diverge', fonte: 'crm' };

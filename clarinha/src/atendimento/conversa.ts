@@ -3,7 +3,7 @@ import type { Db } from '../nucleo/db.ts';
 import { transacao } from '../nucleo/db.ts';
 import { lerOperacao, type Ambiente, type Operacao } from '../nucleo/config.ts';
 import { alertar, auditar } from '../nucleo/registro.ts';
-import { apenasDigitos, cpfValido, normalizarNome, numeroCnj, telefoneE164 } from '../nucleo/texto.ts';
+import { apenasDigitos, cpfValido, hashCpf, normalizarNome, numeroCnj, telefoneE164 } from '../nucleo/texto.ts';
 import { M, validarMensagemCliente } from './modelos.ts';
 import { enfileirar } from './fila.ts';
 import { encaminhar, type PedidoEncaminhamento } from './encaminhamento.ts';
@@ -46,6 +46,11 @@ interface Dados {
   modo?: 'sem_vinculo';
   /** CPF conferido no contato do CRM: só então o celular fica vinculado ao cliente. */
   cpfCrm?: boolean;
+  /** CPF informado sem referência na base (o Astrea não guarda CPF): só o hash e o final, gravados ao confirmar. */
+  cpfNovo?: { hash: string; final: string };
+  /** Nome que não foi achado: ao chegar o número do processo, ainda vale para conferir. */
+  nomeInformado?: string;
+  pediuProcesso?: 'nenhum' | 'ambiguo';
   /** O que o cliente pediu antes de se identificar (ex.: andamento): respondido logo após a confirmação. */
   pedidoInicial?: string;
   /** Equipe do caso achado na busca (mesmo antes de confirmar): evita perguntar a equipe ao cliente. */
@@ -453,6 +458,18 @@ class Contexto {
 
   private async identificador(texto: string) {
     const id = extrairIdentificador(texto);
+    if (!id && this.dados.pediuProcesso) {
+      // Pediu o número do processo e o cliente não tem: segue como cadastro não localizado / homônimo.
+      const ambiguo = this.dados.pediuProcesso === 'ambiguo';
+      this.dados.verificacaoPendente = ambiguo
+        ? 'Busca por nome completo encontrou mais de um cadastro (possível homônimo) e o cliente não informou o número do processo. Identidade não confirmada.'
+        : `Busca por nome completo (${this.dados.nomeInformado ?? ''}) sem correspondência e sem número do processo. Identidade não confirmada.`;
+      this.dados.pediuProcesso = undefined;
+      if (ambiguo) return this.rotearPelaEquipe('Cadastro ambíguo: não foi possível identificar o cliente com segurança.', this.dados.verificacaoPendente, 'Identificar o cliente correto e contatar pelo WhatsApp do setor.', 'cadastro');
+      await this.responder(M.cadastroNaoLocalizado());
+      return this.rotearPelaEquipe('Cliente não conseguiu consultar o andamento.', this.dados.verificacaoPendente,
+        'Conferir o cadastro no Astrea, corrigir se necessário e contatar o cliente pelo WhatsApp do setor.', 'cadastro');
+    }
     if (!id) {
       this.tentativas++;
       if (this.tentativas >= this.op.max_tentativas_verificacao) {
@@ -476,6 +493,15 @@ class Contexto {
       this.dados.verificacaoPendente = `Busca por ${r.campo} não concluída: ${r.estado === 'indisponivel' ? 'base indisponível' : 'sincronização incompleta'}. Nenhuma conclusão sobre a existência do processo.`;
       return this.rotearPelaEquipe('Falha técnica na consulta do cadastro.', this.dados.verificacaoPendente, 'Consultar o caso no Astrea e retornar ao cliente.', 'identificacao');
     }
+    // Nome não achado (ou mais de um cliente com o mesmo nome): pede o número do processo antes de desistir.
+    const porNome = id.tipo === 'nome' || !!nomeJunto;
+    if (porNome && (r.estado === 'nenhum' || r.estado === 'ambiguo') && !this.dados.pediuProcesso) {
+      this.dados.pediuProcesso = r.estado;
+      this.dados.nomeInformado = nomeJunto ?? id.valor;
+      if (cpfJunto) this.dados.cpfNovo = { hash: hashCpf(cpfJunto, this.amb.pimentaCpf), final: cpfJunto.slice(-2) };
+      this.estado = 'aguardando_identificador';
+      return this.responder(r.estado === 'nenhum' ? M.nomeNaoEncontradoPedirProcesso() : M.homonimoPedirProcesso());
+    }
     if (r.estado === 'nenhum') {
       this.dados.verificacaoPendente = `Busca por ${r.campo} (${mascarado}) sem correspondência. Identidade não confirmada.`;
       await this.responder(M.cadastroNaoLocalizado());
@@ -491,23 +517,40 @@ class Contexto {
     const tel = await telefoneConfere(this.c, r.clienteId!, this.telefone);
     if (tel !== 'confere') {
       // Celular sem vínculo, ou outro celular do cliente (o Astrea não tem celular nem CPF): nome completo + número do processo, ou CPF conferível.
-      const temNome = id.tipo === 'nome' || !!nomeJunto;
-      let segundo: 'processo' | 'cpf' | null = id.tipo === 'processo' || id.tipo === 'referencia_admin' ? 'processo' : null;
+      // Regra do escritório (18/12/2026): nome completo + CPF; sem achar pelo nome, o número do processo.
+      const temNome = id.tipo === 'nome' || !!nomeJunto
+        || (!!this.dados.nomeInformado && await conferirResposta(this.c, this.amb.pimentaCpf, r.clienteId!, 'nome', this.dados.nomeInformado));
+      const temProcesso = id.tipo === 'processo' || id.tipo === 'referencia_admin';
+      let temCpf = false;
       if (cpfJunto) {
         const cpf = await conferirCpf(this.c, this.amb.pimentaCpf, r.clienteId!, cpfJunto, this.m.contatoCrm ?? null);
         if (cpf.resultado === 'diverge') {
           this.dados.verificacaoPendente = 'CPF informado não confere com o cadastro. Nenhum dado revelado.';
           return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
         }
-        if (cpf.resultado === 'confere') { segundo = 'cpf'; this.dados.cpfCrm = cpf.fonte === 'crm'; }
+        temCpf = true;
+        if (cpf.resultado === 'confere') this.dados.cpfCrm = cpf.fonte === 'crm';
+        else this.dados.cpfNovo = { hash: hashCpf(cpfJunto, this.amb.pimentaCpf), final: cpfJunto.slice(-2) };
+      } else if (this.dados.cpfNovo) {
+        const cl = (await this.c.query('SELECT cpf_hash FROM clientes WHERE id=$1', [r.clienteId])).rows[0];
+        temCpf = !cl?.cpf_hash || cl.cpf_hash === this.dados.cpfNovo.hash;
+        if (!temCpf) this.dados.cpfNovo = undefined;
+      }
+      const segundo: 'processo' | 'cpf' | null = temCpf ? 'cpf' : temProcesso ? 'processo' : null;
+      if (temCpf && temProcesso && !temNome) {
+        // CPF + número do processo também confirmam (nome digitado diferente do cadastro).
+        this.dados = { ...this.dados, candidato: r.clienteId, usados: ['processo', 'cpf'], modo: 'sem_vinculo', faltam: [], origem: r.processoId ? `processo:${r.processoId}` : 'busca' };
+        return this.verificando('', true);
       }
       const usados = [...(temNome ? ['nome'] : []), ...(segundo ? [segundo] : [])];
-      const faltam: ('nome' | 'segundo')[] = [...(temNome ? [] : ['nome' as const]), ...(segundo ? [] : ['segundo' as const])];
+      let faltam: ('nome' | 'segundo')[] = [...(temNome ? [] : ['nome' as const]), ...(segundo ? [] : ['segundo' as const])];
+      // Nome não bateu com o cadastro, mas veio o número do processo: confirma com o CPF (processo + CPF).
+      if (!temNome && temProcesso && !temCpf && this.dados.nomeInformado) faltam = ['segundo'];
       this.dados = { ...this.dados, candidato: r.clienteId, usados, modo: 'sem_vinculo', faltam, origem: r.processoId ? `processo:${r.processoId}` : 'busca' };
       if (!faltam.length) return this.verificando('', true);
       this.estado = 'verificando';
       this.dados.pedido = faltam[0];
-      return this.responder(faltam[0] === 'nome' ? M.pedirNomeCompleto() : M.pedirProcessoOuCpf());
+      return this.responder(faltam[0] === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
     }
     const usados = [id.tipo === 'nome' ? 'nome' : id.tipo === 'cpf' ? 'cpf' : 'processo', 'telefone'];
     const prox = await proximaVerificacao(this.c, r.clienteId!, usados);
@@ -526,15 +569,20 @@ class Contexto {
     if (!cand || (!pedido && !jaConferido)) { this.estado = 'aguardando_identificador'; return this.responder(M.pedirIdentificador()); }
     if (!jaConferido && this.dados.modo === 'sem_vinculo') {
       let ok = false;
+      let tipoOk: 'nome' | 'processo' | 'cpf' = 'nome';
       if (pedido === 'nome') ok = await conferirResposta(this.c, this.amb.pimentaCpf, cand, 'nome', texto);
       else {
-        const pid = await processoDoCliente(this.c, cand, texto);
-        if (pid) { ok = true; this.dados.origem = `processo:${pid}`; }
+        const pid = (this.dados.usados ?? []).includes('processo') ? null : await processoDoCliente(this.c, cand, texto);
+        if (pid) { ok = true; tipoOk = 'processo'; this.dados.origem = `processo:${pid}`; }
         else {
           const cpf = cpfValido(apenasDigitos(texto)) ? await conferirCpf(this.c, this.amb.pimentaCpf, cand, texto, this.m.contatoCrm ?? null) : null;
-          if (cpf?.resultado === 'confere') { ok = true; this.dados.cpfCrm = cpf.fonte === 'crm'; }
-          // CPF que não há como conferir (o Astrea não guarda CPF): pede o número do processo, sem gastar tentativa.
-          else if (cpf?.resultado === 'sem_referencia') return this.responder(M.cpfSemConferenciaPedirProcesso());
+          if (cpf?.resultado === 'confere') { ok = true; tipoOk = 'cpf'; this.dados.cpfCrm = cpf.fonte === 'crm'; }
+          // O Astrea não guarda CPF: o primeiro CPF válido informado é aceito e fica gravado (só o hash) para as próximas vezes.
+          else if (cpf?.resultado === 'sem_referencia') {
+            ok = true; tipoOk = 'cpf';
+            const d = apenasDigitos(texto).slice(-11);
+            this.dados.cpfNovo = { hash: hashCpf(d, this.amb.pimentaCpf), final: d.slice(-2) };
+          }
         }
       }
       if (!ok) {
@@ -544,20 +592,24 @@ class Contexto {
           this.dados.candidato = undefined; this.dados.modo = undefined; this.dados.faltam = undefined;
           return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
         }
-        return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : M.processoNaoConferiu());
+        return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : M.cpfNaoConferiu());
       }
-      this.dados.usados = [...(this.dados.usados ?? []), pedido === 'nome' ? 'nome' : this.dados.origem?.startsWith('processo:') ? 'processo' : 'cpf'];
+      this.dados.usados = [...(this.dados.usados ?? []), tipoOk];
       this.dados.faltam = (this.dados.faltam ?? []).filter((x) => x !== pedido);
       if (this.dados.faltam.length) {
         this.dados.pedido = this.dados.faltam[0];
-        return this.responder(this.dados.pedido === 'nome' ? M.pedirNomeCompleto() : M.pedirProcessoOuCpf());
+        return this.responder(this.dados.pedido === 'nome' ? M.pedirNomeCompleto() : M.pedirCpf());
       }
       jaConferido = true;
     }
     if (jaConferido) {
       // CPF conferido no contato do CRM: guarda o vínculo do celular. Processo + nome vale só para esta conversa.
       if (this.dados.cpfCrm) await salvarVinculoCrm(this.c, this.amb.pimentaCpf, cand, this.telefone, this.m.contatoCrm?.cpf ?? null);
+      if (this.dados.cpfNovo) {
+        await this.c.query(`UPDATE clientes SET cpf_hash=coalesce(cpf_hash,$2), cpf_final=coalesce(cpf_final,$3) WHERE id=$1`, [cand, this.dados.cpfNovo.hash, this.dados.cpfNovo.final]);
+      }
       this.dados.modo = undefined; this.dados.faltam = undefined; this.dados.cpfCrm = undefined;
+      this.dados.cpfNovo = undefined; this.dados.nomeInformado = undefined; this.dados.pediuProcesso = undefined;
       return this.identidadeConfirmada(cand, 'sem_vinculo');
     }
     // Verificação vinda de aviso de evento: confere também o telefone.
