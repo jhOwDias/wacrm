@@ -21,6 +21,12 @@ export interface Ambiente {
    */
   cederMin: number;
   /**
+   * Papel da Clarinha (CLARINHA_PAPEL). "completo": identifica, informa e encaminha aos setores (protocolos).
+   * "apresentar": só identifica e apresenta o processo; o resto (leads, dúvidas, distribuição aos setores)
+   * fica com o Muse/atendentes no CRM, sem protocolo nem aviso aos setores.
+   */
+  papel: 'completo' | 'apresentar';
+  /**
    * Piloto: números de clientes que recebem respostas REAIS mesmo com Dry Run ligado (CLARINHA_NUMEROS_LIBERADOS,
    * separados por vírgula). Todos os outros destinos, inclusive setores, continuam só em prévia.
    */
@@ -61,6 +67,7 @@ export function lerAmbiente(env: NodeJS.ProcessEnv = process.env): Ambiente {
           intervaloSeg: Math.max(10, Number(env.CRM_INTERVALO_SEG || 15)),
         }
       : null,
+    papel: env.CLARINHA_PAPEL === 'apresentar' ? 'apresentar' : 'completo',
     cederMin: Math.max(0, Number(env.CLARINHA_CEDER_MIN ?? 30) || 0),
     numerosLiberados: (env.CLARINHA_NUMEROS_LIBERADOS || '').split(',').map((x) => telefoneE164(x.trim())).filter((x): x is string => !!x),
     fusoEscritorio: env.CLARINHA_FUSO || 'America/Campo_Grande',

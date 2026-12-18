@@ -50,6 +50,7 @@ services:
       CRM_RECEBER: ${CRM_RECEBER:-nao}
       CRM_INTERVALO_SEG: ${CRM_INTERVALO_SEG:-15}
       CLARINHA_CEDER_MIN: ${CLARINHA_CEDER_MIN:-30}
+      CLARINHA_PAPEL: ${CLARINHA_PAPEL:-apresentar}
       # Único número aceito por "node src/cli.ts testar-envio". Vazio = teste de envio desligado.
       CLARINHA_NUMERO_TESTE: ${CLARINHA_NUMERO_TESTE:-}
       # Piloto: clientes que recebem respostas REAIS mesmo com Dry Run ligado (vírgulas). Vazio = ninguém.

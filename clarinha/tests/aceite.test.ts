@@ -946,6 +946,32 @@ describe('Sincronização truncada, limite ou cursor repetido', () => {
   });
 });
 
+describe('Papel "apresentar": Clarinha só apresenta o processo; o Muse distribui', () => {
+  const ambA = ambienteTeste({ CLARINHA_PAPEL: 'apresentar' });
+  before(novo);
+  it('processo encerrado: diz a fase e fica calada, sem protocolo nem aviso ao setor', async () => {
+    const rs = await falar(db, ambA, TEL.roberto, 'Tenho processo', '862.883.667-57', 'Roberto Nunes Prado', 'andamento?');
+    const txt = rs.at(-1)!.respostas.join(' ');
+    assert.match(txt, /Sobre o seu processo/);
+    assert.doesNotMatch(txt, /Vou encaminhar/);
+    assert.equal((await db.query(`SELECT 1 FROM protocolos WHERE telefone_e164=$1`, [TEL.roberto])).rowCount, 0);
+    assert.equal((await fila(db, `destinatario_tipo='setor'`)).length, 0);
+    assert.ok((await db.query(`SELECT 1 FROM alertas WHERE tipo='repasse_muse'`)).rowCount);
+    const depois = await falar(db, ambA, TEL.roberto, 'E quanto vou receber?');
+    assert.equal(depois[0].respostas.length, 0, 'calada depois de repassar');
+  });
+  it('lead novo: não faz triagem, deixa para o Muse', async () => {
+    const rs = await falar(db, ambA, '+5567900000091', 'Quero contratar um advogado para um problema com o INSS');
+    assert.equal(rs[0].respostas.length, 0);
+    assert.equal((await db.query(`SELECT 1 FROM protocolos WHERE telefone_e164='+5567900000091'`)).rowCount, 0);
+  });
+  it('pedido de atendente sem identificação: não pergunta a equipe, deixa para o Muse', async () => {
+    const rs = await falar(db, ambA, '+5567900000092', 'Quero falar com um advogado');
+    assert.equal(rs[0].respostas.length, 0);
+    assert.equal((await db.query(`SELECT 1 FROM protocolos WHERE telefone_e164='+5567900000092'`)).rowCount, 0);
+  });
+});
+
 describe('Rede externa', () => {
   it('nenhuma tentativa de conexão externa em toda a bateria', () => {
     assert.equal(rede.tentativasExternas, 0);

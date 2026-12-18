@@ -3,7 +3,7 @@ import type { Db } from '../nucleo/db.ts';
 import { transacao } from '../nucleo/db.ts';
 import { lerOperacao, type Ambiente, type Operacao } from '../nucleo/config.ts';
 import { alertar, auditar } from '../nucleo/registro.ts';
-import { apenasDigitos, cpfValido, hashCpf, normalizarNome, numeroCnj, telefoneE164 } from '../nucleo/texto.ts';
+import { apenasDigitos, cpfValido, hashCpf, mascararTelefone, normalizarNome, numeroCnj, telefoneE164 } from '../nucleo/texto.ts';
 import { M, validarMensagemCliente } from './modelos.ts';
 import { enfileirar } from './fila.ts';
 import { encaminhar, type PedidoEncaminhamento } from './encaminhamento.ts';
@@ -37,6 +37,8 @@ export interface ResultadoAtendimento {
 }
 
 interface Dados {
+  /** Papel "apresentar": quando a conversa foi deixada para o Muse/atendente. */
+  repassadoEm?: string;
   candidato?: string;
   usados?: string[];
   /** 'segundo' = número do processo ou CPF (o que o cliente tiver). */
@@ -201,6 +203,7 @@ class Contexto {
   }
 
   async encaminhar(motivo: string, verificacao: string, proximoPasso: string, assunto: string, opcoes: { rota?: string | null; setorId?: string | null; textoAntes?: string; nomeExibicao?: string } = {}) {
+    if (this.amb.papel === 'apresentar') return this.repassar(motivo, opcoes.textoAntes);
     let setorId = opcoes.setorId !== undefined ? opcoes.setorId : await this.setorDoCaso();
     let rota = opcoes.rota ?? this.dados.equipe ?? null;
     // Cliente confirmado e processo sem setor gravado: a equipe sai da área do processo, sem perguntar.
@@ -226,6 +229,18 @@ class Contexto {
     this.dados.avisouAcrescimo = r.protocoloId;
   }
 
+  /**
+   * Papel "apresentar": a Clarinha não abre protocolo nem avisa setores. Diz o que tiver a dizer (ex.: a fase
+   * do processo), registra no painel e fica calada na conversa; o Muse/atendente segue pelo CRM.
+   */
+  private async repassar(motivo: string, textoAntes?: string) {
+    if (textoAntes) await this.responder(textoAntes);
+    await alertar(this.c, 'repasse_muse', 'info', `Conversa deixada para o Muse/atendente no CRM. Motivo: ${motivo}`, `${mascararTelefone(this.telefone)} ${new Date().toISOString().slice(0, 16)}`);
+    await auditar(this.c, 'sistema', 'conversa_repassada', 'conversa', this.cv.id, { motivo });
+    this.dados.repassadoEm = new Date().toISOString();
+    this.estado = 'com_muse';
+  }
+
   private verificacaoTexto(): string {
     if (this.confirmadoEm) return 'Identidade confirmada (telefone cadastrado e informação independente).';
     if (this.dados.verificacaoPendente) return this.dados.verificacaoPendente;
@@ -234,6 +249,7 @@ class Contexto {
 
   /** Para rotear sem dados do caso: pergunta a equipe habitual uma única vez. */
   private async rotearPelaEquipe(motivo: string, verificacao: string, proximoPasso: string, assunto: string) {
+    if (this.amb.papel === 'apresentar') return this.repassar(motivo);
     // Caso já localizado na busca: a equipe sai do próprio processo, sem perguntar.
     const caso = this.dados.rotaCaso;
     if (caso && !this.dados.equipe) return this.encaminhar(motivo, verificacao, proximoPasso, assunto, { setorId: caso.setorId, rota: caso.rota });
@@ -258,6 +274,12 @@ class Contexto {
     if (this.confirmadoEm && inativo) {
       this.confirmadoEm = null; this.processoId = null;
       if (this.estado === 'confirmado') this.estado = 'aguardando_identificador';
+    }
+    // Papel "apresentar": conversa já deixada para o Muse/atendente fica sem resposta da Clarinha por 12 h.
+    if (this.estado === 'com_muse') {
+      const desde = this.dados.repassadoEm ? new Date(this.dados.repassadoEm).getTime() : 0;
+      if (Date.now() - desde < 12 * 3600_000) return;
+      this.estado = this.confirmadoEm ? 'confirmado' : 'inicio';
     }
     // Protocolo ativo: o atendimento humano continua no WhatsApp do setor.
     if (this.estado === 'encaminhado') {
@@ -339,6 +361,9 @@ class Contexto {
 
   private async inicio(texto: string) {
     const intencao = classificarIntencao(texto);
+    if (intencao === 'novo_cliente' && this.amb.papel === 'apresentar') {
+      return this.repassar('Novo atendimento (interessado em contratar).');
+    }
     if (intencao === 'novo_cliente') {
       // Contratação nova: triagem curta (nome, assunto, cidade) e Comercial. Nunca pede CPF nem processo.
       const area = areaDoLead(texto);

@@ -82,6 +82,10 @@ como **prévias**: nada é enviado. Use os dados fictícios só antes de conecta
    - **Convivência com o Muse / atendentes:** se alguém (o Muse ligado ao CRM ou um atendente) respondeu a conversa
      pelo CRM nos últimos 30 min (`CLARINHA_CEDER_MIN`, 0 desliga), a Clarinha fica calada nessa conversa e registra
      um alerta informativo no painel. Mensagens com autor "Clarinha" ou com texto que ela mesma enviou não contam.
+   - **Papel da Clarinha (`CLARINHA_PAPEL`):** `apresentar` (padrão do compose) = ela só identifica o cliente e
+     apresenta o processo (fase/andamento/agenda). Leads, dúvidas, pedidos de atendente e tudo que antes virava
+     encaminhamento ficam com o Muse/atendentes no CRM: sem protocolo, sem aviso aos setores, sem "vou encaminhar".
+     Ela registra o alerta informativo "repasse_muse" e fica calada na conversa por 12 h. `completo` = fluxo antigo.
    - **Teste de envio:** com `CLARINHA_NUMERO_TESTE` no `.env`, `docker compose -p clarinha exec app node src/cli.ts testar-envio --numero <o mesmo número>`
      manda uma única mensagem real só para esse número, sem mexer no Dry Run.
    - **Piloto:** `CLARINHA_NUMEROS_LIBERADOS=+5567...,+5567...` no `.env` faz só esses clientes receberem respostas
