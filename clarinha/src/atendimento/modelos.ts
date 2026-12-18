@@ -13,6 +13,8 @@ export const M = {
   pedirNomeCompleto: () => 'Obrigada. Para sua segurança, você pode me confirmar seu nome completo?',
   pedirCpf: () => 'Obrigada. Para sua segurança, você pode me confirmar seu CPF?',
   pedirProcessoOuCpf: () => 'Obrigada. Para sua segurança, você pode me enviar o número do seu processo ou o seu CPF?',
+  cpfSemConferenciaPedirProcesso: () => 'Não consigo conferir pelo CPF. Você pode me enviar o número do seu processo?',
+  processoNaoConferiu: () => 'Não consegui confirmar com esse número. Você pode conferir e enviar o número do processo de novo?',
   cadastroConfirmado: () => 'Obrigada, cadastro confirmado.',
   pedirReferenciaProcesso: () =>
     'Encontrei mais de um atendimento. Você pode me enviar o número do processo ou outra referência que você conheça?',

@@ -341,6 +341,12 @@ class Contexto {
     }
     const id = extrairIdentificador(texto);
     if (id && id.tipo !== 'nome') return this.identificador(texto);
+    // Só o nome completo de um cliente cadastrado, sem dizer o que quer: já começa a identificação.
+    if (id?.tipo === 'nome' && intencao === 'indefinida' && id.valor.trim().split(/\s+/).length >= 2
+      && (await this.c.query('SELECT 1 FROM clientes WHERE nome_normalizado=$1 LIMIT 1', [normalizarNome(id.valor)])).rowCount) {
+      this.dados.pedidoInicial = 'andamento';
+      return this.identificador(texto);
+    }
     if (['cliente_existente', 'andamento', 'agenda', 'documentos'].includes(intencao) || (this.estado === 'aguardando_tipo' && intencao !== 'indefinida')) {
       if (['andamento', 'agenda', 'documentos'].includes(intencao)) this.dados.pedidoInicial = intencao;
       this.estado = 'aguardando_identificador';
@@ -527,6 +533,8 @@ class Contexto {
         else {
           const cpf = cpfValido(apenasDigitos(texto)) ? await conferirCpf(this.c, this.amb.pimentaCpf, cand, texto, this.m.contatoCrm ?? null) : null;
           if (cpf?.resultado === 'confere') { ok = true; this.dados.cpfCrm = cpf.fonte === 'crm'; }
+          // CPF que não há como conferir (o Astrea não guarda CPF): pede o número do processo, sem gastar tentativa.
+          else if (cpf?.resultado === 'sem_referencia') return this.responder(M.cpfSemConferenciaPedirProcesso());
         }
       }
       if (!ok) {
@@ -536,7 +544,7 @@ class Contexto {
           this.dados.candidato = undefined; this.dados.modo = undefined; this.dados.faltam = undefined;
           return this.rotearPelaEquipe('Divergência nas informações de identificação.', this.dados.verificacaoPendente, 'Confirmar a identidade do cliente.', 'cadastro');
         }
-        return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : 'Não consegui confirmar. Você pode enviar o número do processo novamente?');
+        return this.responder(pedido === 'nome' ? 'Não consegui confirmar. Você pode enviar seu nome completo, como está no cadastro?' : M.processoNaoConferiu());
       }
       this.dados.usados = [...(this.dados.usados ?? []), pedido === 'nome' ? 'nome' : this.dados.origem?.startsWith('processo:') ? 'processo' : 'cpf'];
       this.dados.faltam = (this.dados.faltam ?? []).filter((x) => x !== pedido);

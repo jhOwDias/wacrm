@@ -241,6 +241,13 @@ describe('Nome completo + CPF conferido no contato do CRM (o Astrea não guarda 
     assert.match(todas(r), /Seu processo teve movimentação em 24\/08\/2099: o processo está suspenso/);
     await db.query(`DELETE FROM andamentos WHERE origem_id='t:sobrest'`);
   });
+  it('só o nome completo do cliente na primeira mensagem já inicia a identificação; CPF sem conferência pede o processo', async () => {
+    await db.query(`UPDATE clientes SET cpf_hash=NULL, cpf_final=NULL WHERE nome_normalizado='lucia rocha campos'`);
+    const r = await falarCrm('+5567900000080', null, 'Lúcia Rocha Campos', '529.982.247-25');
+    assert.equal(r[0].respostas[0], M.pedirProcessoOuCpf());
+    assert.equal(r[1].respostas[0], M.cpfSemConferenciaPedirProcesso());
+    assert.equal(r[1].estado, 'verificando');
+  });
   it('reavaliação de encerramento: "Verificar arquivamento" no último andamento libera; extinção mantém', async () => {
     const pid = (await db.query(`SELECT id FROM processos WHERE numero='00077775520255240004'`)).rows[0].id;
     const add = (txt: string, d: string) => db.query(`INSERT INTO andamentos (processo_id, origem_id, fonte_registro, texto, categorias, data_publicacao) VALUES ($1,$2,$2,$3,'{}',$4)`, [pid, `t:${Math.random()}`, txt, d]);
